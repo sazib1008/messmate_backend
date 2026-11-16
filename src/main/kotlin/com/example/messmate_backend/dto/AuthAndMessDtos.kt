@@ -97,7 +97,6 @@ data class CreateMealRequest(
     val lunchServingEndTime: String? = "14:30",
     val dinnerServingStartTime: String? = "20:30",
     val dinnerServingEndTime: String? = "22:00",
-    val defaultCarryForward: Boolean = true,
     val combinedSessionRule: String = "SEPARATE"
 )
 
@@ -168,7 +167,6 @@ data class ReviewJoinRequest(
 
 data class StartNewCycleRequest(
     val targetActiveDays: Int = 30,
-    val defaultCarryForward: Boolean = true,
     val breakfastEnabled: Boolean = true,
     val lunchEnabled: Boolean = true,
     val dinnerEnabled: Boolean = true,
@@ -179,8 +177,7 @@ data class StartNewCycleRequest(
     val lunchMultiplier: BigDecimal = BigDecimal("1.00"),
     val dinnerMultiplier: BigDecimal = BigDecimal("1.00"),
     val combinedSessionRule: String = "SEPARATE",
-    val notes: String? = null,
-    val confirmForfeitSurplus: Boolean = false
+    val notes: String? = null
 )
 
 data class CycleConfigurationDto(
@@ -188,7 +185,6 @@ data class CycleConfigurationDto(
     val cycleId: String,
     val mealId: String,
     val currency: String,
-    val defaultCarryForward: Boolean,
     val breakfastEnabled: Boolean,
     val lunchEnabled: Boolean,
     val dinnerEnabled: Boolean,

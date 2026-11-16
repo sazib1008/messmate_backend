@@ -109,7 +109,6 @@ class MessController(
         return ResponseEntity.ok(
             messService.updateDiningConfig(
                 id,
-                request.defaultCarryForward,
                 request.sessions,
                 authentication.name
             )

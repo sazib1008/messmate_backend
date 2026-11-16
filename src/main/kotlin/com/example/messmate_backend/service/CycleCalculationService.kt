@@ -270,7 +270,7 @@ class CycleCalculationService(
                 cycleConfig = cycleConfig,
                 diningConfig = diningConfig,
                 pausedDays = pausedDays,
-                persistedRows = userMeals,
+                manualRowsInCycle = userMeals,
                 asOfDate = today
             )
 
@@ -368,25 +368,14 @@ class CycleCalculationService(
             }
         }
 
-        // 8. If finalizing: close cycle, write immutable balance ledger entries
+        // 8. If finalizing: close cycle, write immutable balance ledger entries and post-cycle settlement entries
         if (isFinal) {
-            val carryForwardEnabled = cycleConfig?.defaultCarryForward ?: diningConfigRepository.findByMessId(messId).orElse(null)?.defaultCarryForward ?: true
-            if (!carryForwardEnabled) {
-                val surplusMembers = result.memberSummaries.filter { it.netBalance > BigDecimal.ZERO }
-                if (surplusMembers.isNotEmpty() && !confirmForfeitSurplus) {
-                    val totalSurplus = surplusMembers.map { it.netBalance }.fold(BigDecimal.ZERO, BigDecimal::add)
-                    throw ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "${surplusMembers.size} member(s) have a positive balance totaling ৳$totalSurplus that will not carry forward. Confirm you will refund this separately (cash/bKash) before proceeding."
-                    )
-                }
-            }
-
             cycle.status = CycleStatus.COMPLETED
             cycle.actualEndDate = LocalDate.now(dhakaZone)
             diningCycleRepository.save(cycle)
 
             result.memberSummaries.forEach { summary ->
+                // Final settlement meal charge
                 val ledger = BalanceLedger(
                     messId = messId,
                     userId = summary.userId,
@@ -398,6 +387,35 @@ class CycleCalculationService(
                     description = "Cycle #${cycle.cycleNumber} Final Settlement (${summary.totalMemberUnits + summary.totalGuestUnits} units @ ${result.mealRate} BDT)"
                 )
                 balanceLedgerRepository.save(ledger)
+
+                // Post-cycle settlement entries (no balance carry-forward; handled offline)
+                if (summary.netBalance > BigDecimal.ZERO) {
+                    val refundEntry = BalanceLedger(
+                        messId = messId,
+                        userId = summary.userId,
+                        cycleId = cycle.id,
+                        entryType = LedgerEntryType.REFUND_DUE,
+                        amount = summary.netBalance,
+                        balanceAfter = summary.netBalance,
+                        status = "PENDING",
+                        referenceId = "REFUND-C${cycle.cycleNumber}",
+                        description = "Cycle #${cycle.cycleNumber} surplus refund due: ৳${summary.netBalance}"
+                    )
+                    balanceLedgerRepository.save(refundEntry)
+                } else if (summary.netBalance < BigDecimal.ZERO) {
+                    val duesEntry = BalanceLedger(
+                        messId = messId,
+                        userId = summary.userId,
+                        cycleId = cycle.id,
+                        entryType = LedgerEntryType.DUES,
+                        amount = summary.netBalance.abs(),
+                        balanceAfter = summary.netBalance,
+                        status = "PENDING",
+                        referenceId = "DUES-C${cycle.cycleNumber}",
+                        description = "Cycle #${cycle.cycleNumber} outstanding dues: ৳${summary.netBalance.abs()}"
+                    )
+                    balanceLedgerRepository.save(duesEntry)
+                }
             }
 
             try {
@@ -449,23 +467,6 @@ class CycleCalculationService(
         val allCycles = diningCycleRepository.findAllByMessIdOrderByCycleNumberDesc(messId)
         val nextCycleNumber = (allCycles.firstOrNull()?.cycleNumber ?: 0) + 1
 
-        val prevCompletedCycle = allCycles.firstOrNull { it.status == CycleStatus.COMPLETED }
-        val prevSummaries = if (prevCompletedCycle != null) {
-            studentCycleSummaryRepository.findAllByCycleId(prevCompletedCycle.id)
-        } else {
-            emptyList()
-        }
-        val surplusMembers = prevSummaries.filter { it.netBalance > BigDecimal.ZERO }
-
-        // If carry-forward is disabled and members have surplus, require explicit manager confirmation BEFORE creating the cycle
-        if (!request.defaultCarryForward && surplusMembers.isNotEmpty() && !request.confirmForfeitSurplus) {
-            val totalSurplus = surplusMembers.map { it.netBalance }.fold(BigDecimal.ZERO, BigDecimal::add)
-            throw ResponseStatusException(
-                HttpStatus.BAD_REQUEST,
-                "${surplusMembers.size} member(s) have a positive balance totaling ৳$totalSurplus that will not carry forward. Confirm you will refund this separately (cash/bKash) before proceeding."
-            )
-        }
-
         if (request.targetActiveDays < 1 || request.targetActiveDays > 365) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Target active days must be between 1 and 365 days")
         }
@@ -485,12 +486,12 @@ class CycleCalculationService(
         )
         val savedCycle = diningCycleRepository.save(newCycle)
 
-        // Snapshot new configuration for this cycle
+        // Snapshot new configuration for this cycle (defaultCarryForward is deprecated/false)
         val cycleConfig = CycleConfiguration(
             cycleId = savedCycle.id,
             messId = messId,
             currency = "BDT",
-            defaultCarryForward = request.defaultCarryForward,
+            defaultCarryForward = false,
             breakfastEnabled = request.breakfastEnabled,
             lunchEnabled = request.lunchEnabled,
             dinnerEnabled = request.dinnerEnabled,
@@ -504,70 +505,6 @@ class CycleCalculationService(
             targetActiveDays = targetDays
         )
         cycleConfigRepository.save(cycleConfig)
-
-        // Carry-forward: if enabled, seed an APPROVED Deposit for each student's net balance from
-        // the most recently completed cycle into this new cycle. This ensures Cycle N+1 inherits
-        // each member's ending balance as an opening balance — otherwise Cycle N+1 would start at 0.
-        if (request.defaultCarryForward) {
-            val prevCompletedCycle = allCycles.firstOrNull { it.status == CycleStatus.COMPLETED }
-            if (prevCompletedCycle != null) {
-                val prevSummaries = studentCycleSummaryRepository.findAllByCycleId(prevCompletedCycle.id)
-                for (summary in prevSummaries) {
-                    // Only create a carry-forward if balance is non-zero
-                    if (summary.netBalance.compareTo(BigDecimal.ZERO) != 0) {
-                        val carryDeposit = Deposit(
-                            cycleId = savedCycle.id,
-                            messId = messId,
-                            userId = summary.userId,
-                            amount = summary.netBalance,
-                            depositDate = LocalDateTime.now(),
-                            paymentMethod = PaymentMethod.OTHER,
-                            transactionRef = "CARRY-FWD-C${prevCompletedCycle.cycleNumber}",
-                            status = DepositStatus.APPROVED,
-                            notes = "Automated carry-forward balance from Cycle #${prevCompletedCycle.cycleNumber}",
-                            approvedById = caller.id
-                        )
-                        depositRepository.save(carryDeposit)
-
-                        // Also write the carry-forward into the ledger for audit trail
-                        val latestLedger = balanceLedgerRepository.findFirstByUserIdOrderByCreatedAtDesc(summary.userId)
-                        val prevBalance = latestLedger.map { it.balanceAfter }.orElse(BigDecimal.ZERO)
-                        val newBalance = prevBalance.add(summary.netBalance)
-                        val ledgerEntry = BalanceLedger(
-                            messId = messId,
-                            userId = summary.userId,
-                            cycleId = savedCycle.id,
-                            entryType = LedgerEntryType.ADJUSTMENT,
-                            amount = summary.netBalance,
-                            balanceAfter = newBalance,
-                            referenceId = carryDeposit.id,
-                            description = "Carry-forward from Cycle #${prevCompletedCycle.cycleNumber} (net balance: ${summary.netBalance} BDT)",
-                            createdAt = LocalDateTime.now()
-                        )
-                        balanceLedgerRepository.save(ledgerEntry)
-                    }
-                }
-            }
-        } else {
-            // Carry-forward is disabled. Write a BalanceLedger entry for any member with a positive netBalance, ensuring a permanent audit trail.
-            for (summary in surplusMembers) {
-                val latestLedger = balanceLedgerRepository.findFirstByUserIdOrderByCreatedAtDesc(summary.userId)
-                val prevBalance = latestLedger.map { it.balanceAfter }.orElse(BigDecimal.ZERO)
-                val newBalance = prevBalance.subtract(summary.netBalance)
-                val ledgerEntry = BalanceLedger(
-                    messId = messId,
-                    userId = summary.userId,
-                    cycleId = savedCycle.id,
-                    entryType = LedgerEntryType.REFUND_DUE,
-                    amount = -(summary.netBalance),
-                    balanceAfter = newBalance,
-                    referenceId = prevCompletedCycle?.id,
-                    description = "Surplus of ${summary.netBalance} BDT from Cycle #${prevCompletedCycle?.cycleNumber} marked as refund due (carry-forward disabled)",
-                    createdAt = LocalDateTime.now()
-                )
-                balanceLedgerRepository.save(ledgerEntry)
-            }
-        }
 
         try {
             val memberUserIds = membershipRepository.findAllByMessIdAndStatus(messId, MembershipStatus.ACTIVE)
@@ -618,13 +555,131 @@ class CycleCalculationService(
         }
     }
 
+    @Transactional
+    fun settleRefund(ledgerId: String, callerEmail: String): LedgerSettlementDto {
+        val caller = userRepository.findByEmail(callerEmail)
+            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
+
+        val ledger = balanceLedgerRepository.findById(ledgerId)
+            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Ledger entry not found") }
+
+        val membership = membershipRepository.findByMessIdAndUserId(ledger.messId, caller.id)
+            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+
+        if (!membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can settle refunds")
+        }
+
+        if (ledger.entryType != LedgerEntryType.REFUND_DUE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Ledger entry is not a REFUND_DUE")
+        }
+
+        ledger.status = "SETTLED"
+        ledger.settledById = caller.id
+        ledger.settledAt = LocalDateTime.now()
+        val saved = balanceLedgerRepository.save(ledger)
+
+        val targetUser = userRepository.findById(ledger.userId).orElse(null)
+        return LedgerSettlementDto(
+            id = saved.id,
+            userId = saved.userId,
+            userFullName = targetUser?.fullName ?: "Member",
+            userEmail = targetUser?.email ?: "",
+            cycleId = saved.cycleId,
+            entryType = saved.entryType,
+            amount = saved.amount,
+            status = saved.status,
+            description = saved.description,
+            settledById = saved.settledById,
+            settledAt = saved.settledAt,
+            createdAt = saved.createdAt
+        )
+    }
+
+    @Transactional
+    fun collectDue(ledgerId: String, callerEmail: String): LedgerSettlementDto {
+        val caller = userRepository.findByEmail(callerEmail)
+            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
+
+        val ledger = balanceLedgerRepository.findById(ledgerId)
+            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Ledger entry not found") }
+
+        val membership = membershipRepository.findByMessIdAndUserId(ledger.messId, caller.id)
+            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+
+        if (!membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can collect dues")
+        }
+
+        if (ledger.entryType != LedgerEntryType.DUES) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Ledger entry is not DUES")
+        }
+
+        ledger.status = "SETTLED"
+        ledger.settledById = caller.id
+        ledger.settledAt = LocalDateTime.now()
+        val saved = balanceLedgerRepository.save(ledger)
+
+        val targetUser = userRepository.findById(ledger.userId).orElse(null)
+        return LedgerSettlementDto(
+            id = saved.id,
+            userId = saved.userId,
+            userFullName = targetUser?.fullName ?: "Member",
+            userEmail = targetUser?.email ?: "",
+            cycleId = saved.cycleId,
+            entryType = saved.entryType,
+            amount = saved.amount,
+            status = saved.status,
+            description = saved.description,
+            settledById = saved.settledById,
+            settledAt = saved.settledAt,
+            createdAt = saved.createdAt
+        )
+    }
+
+    @Transactional(readOnly = true)
+    fun getPendingSettlements(messId: String, callerEmail: String): List<LedgerSettlementDto> {
+        val caller = userRepository.findByEmail(callerEmail)
+            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
+
+        val membership = membershipRepository.findByMessIdAndUserId(messId, caller.id)
+            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+
+        if (!membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can view settlement ledger")
+        }
+
+        val entries = balanceLedgerRepository.findAllByMessIdAndStatusOrderByCreatedAtDesc(messId, "PENDING")
+            .filter { it.entryType == LedgerEntryType.REFUND_DUE || it.entryType == LedgerEntryType.DUES }
+
+        val userIds = entries.map { it.userId }.toSet()
+        val usersMap = userRepository.findAllById(userIds).associateBy { it.id }
+
+        return entries.map {
+            val u = usersMap[it.userId]
+            LedgerSettlementDto(
+                id = it.id,
+                userId = it.userId,
+                userFullName = u?.fullName ?: "Member",
+                userEmail = u?.email ?: "",
+                cycleId = it.cycleId,
+                entryType = it.entryType,
+                amount = it.amount,
+                status = it.status,
+                description = it.description,
+                settledById = it.settledById,
+                settledAt = it.settledAt,
+                createdAt = it.createdAt
+            )
+        }
+    }
+
     private fun mapCycleConfigDto(cfg: CycleConfiguration): CycleConfigurationDto {
         return CycleConfigurationDto(
             id = cfg.id,
             cycleId = cfg.cycleId,
             mealId = cfg.messId,
             currency = cfg.currency,
-            defaultCarryForward = cfg.defaultCarryForward,
             breakfastEnabled = cfg.breakfastEnabled,
             lunchEnabled = cfg.lunchEnabled,
             dinnerEnabled = cfg.dinnerEnabled,

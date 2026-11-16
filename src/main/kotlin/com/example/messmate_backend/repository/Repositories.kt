@@ -60,8 +60,13 @@ interface CyclePausedDayRepository : JpaRepository<CyclePausedDay, String> {
 interface DailyMealStatusRepository : JpaRepository<DailyMealStatus, String> {
     fun findByUserIdAndDateAndSession(userId: String, date: LocalDate, session: MealSession): Optional<DailyMealStatus>
     fun findAllByUserIdAndCycleId(userId: String, cycleId: String): List<DailyMealStatus>
+    fun findAllByCycleId(cycleId: String): List<DailyMealStatus>
+    fun findAllByCycleIdOrderByDateAsc(cycleId: String): List<DailyMealStatus>
+    fun findAllByUserIdAndCycleIdOrderByDateAsc(userId: String, cycleId: String): List<DailyMealStatus>
     fun findAllByMessIdAndDateAndSession(messId: String, date: LocalDate, session: MealSession): List<DailyMealStatus>
     fun findAllByUserIdAndDateBetweenOrderByDateAsc(userId: String, startDate: LocalDate, endDate: LocalDate): List<DailyMealStatus>
+    fun deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(userId: String, cycleId: String, session: MealSession, date: LocalDate)
+    fun deleteByUserIdAndCycleIdAndDateAndSession(userId: String, cycleId: String, date: LocalDate, session: MealSession)
 }
 
 @Repository
@@ -100,6 +105,7 @@ interface StudentCycleSummaryRepository : JpaRepository<StudentCycleSummary, Str
 interface BalanceLedgerRepository : JpaRepository<BalanceLedger, String> {
     fun findAllByUserIdOrderByCreatedAtDesc(userId: String): List<BalanceLedger>
     fun findAllByMessIdOrderByCreatedAtDesc(messId: String): List<BalanceLedger>
+    fun findAllByMessIdAndStatusOrderByCreatedAtDesc(messId: String, status: String): List<BalanceLedger>
     fun findFirstByUserIdOrderByCreatedAtDesc(userId: String): Optional<BalanceLedger>
 }
 

@@ -78,7 +78,7 @@ class MessService(
         // 2. Initialize default dining configuration
         val diningConfig = DiningConfiguration(
             messId = savedMeal.id,
-            defaultCarryForward = request.defaultCarryForward,
+            defaultCarryForward = false,
             defaultBreakfastOn = request.breakfastEnabled,
             defaultLunchOn = request.lunchEnabled,
             defaultDinnerOn = request.dinnerEnabled,
@@ -137,7 +137,7 @@ class MessService(
             cycleId = savedCycle.id,
             messId = savedMeal.id,
             currency = request.currency,
-            defaultCarryForward = request.defaultCarryForward,
+            defaultCarryForward = false,
             breakfastEnabled = request.breakfastEnabled,
             lunchEnabled = request.lunchEnabled,
             dinnerEnabled = request.dinnerEnabled,
@@ -496,7 +496,6 @@ class MessService(
             }
 
         return DiningConfigDto(
-            defaultCarryForward = config.defaultCarryForward,
             defaultBreakfastOn = config.defaultBreakfastOn,
             defaultLunchOn = config.defaultLunchOn,
             defaultDinnerOn = config.defaultDinnerOn,
@@ -506,7 +505,7 @@ class MessService(
     }
 
     @Transactional
-    fun updateDiningConfig(messId: String, newCarryForward: Boolean?, sessionUpdates: List<SessionConfigDto>?, callerEmail: String? = null): DiningConfigDto {
+    fun updateDiningConfig(messId: String, sessionUpdates: List<SessionConfigDto>?, callerEmail: String? = null, newCarryForward: Boolean? = null): DiningConfigDto {
         if (callerEmail != null) {
             val caller = userRepository.findByEmail(callerEmail)
                 .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }

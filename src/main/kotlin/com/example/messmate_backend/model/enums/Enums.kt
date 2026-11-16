@@ -116,6 +116,7 @@ enum class LedgerEntryType {
     ADJUSTMENT,
     REFUND,
     REFUND_DUE,
+    DUES,
     SURPLUS_FORFEITED
 }
 

@@ -313,6 +313,15 @@ data class BalanceLedger(
     @Column(name = "description", nullable = false)
     var description: String = "",
 
+    @Column(name = "status", length = 20)
+    var status: String = "PENDING",
+
+    @Column(name = "\"settledById\"")
+    var settledById: String? = null,
+
+    @Column(name = "\"settledAt\"")
+    var settledAt: LocalDateTime? = null,
+
     @Column(name = "\"createdAt\"", nullable = false)
     var createdAt: LocalDateTime = LocalDateTime.now()
 )

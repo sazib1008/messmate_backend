@@ -124,7 +124,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = ownerPersistedRows,
+            manualRowsInCycle = ownerPersistedRows,
             asOfDate = asOfDate
         )
         assertEquals(BigDecimal("28.00"), ownerUnits.setScale(2, RoundingMode.HALF_UP))
@@ -139,7 +139,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = studentPersistedRows,
+            manualRowsInCycle = studentPersistedRows,
             asOfDate = asOfDate
         )
         assertEquals(BigDecimal("28.00"), studentUnits.setScale(2, RoundingMode.HALF_UP))
@@ -316,7 +316,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = emptyList(),
+            manualRowsInCycle = emptyList<DailyMealStatus>(),
             asOfDate = asOfDate
         )
 
@@ -382,7 +382,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = pausedDays,
-            persistedRows = emptyList(),
+            manualRowsInCycle = emptyList<DailyMealStatus>(),
             asOfDate = asOfDate
         )
 
@@ -404,19 +404,19 @@ class MealLogicAndSecurityRegressionTest {
         val cycleConfig = CycleConfiguration(
             cycleId = "c1",
             messId = "mess1",
-            breakfastEnabled = true,
+            breakfastEnabled = false, // Disabled session
             lunchEnabled = true,
             dinnerEnabled = true
         )
 
         val diningConfig = DiningConfiguration(
             messId = "mess1",
-            defaultBreakfastOn = false, // Default OFF
-            defaultLunchOn = true,      // Default ON
-            defaultDinnerOn = true      // Default ON
+            defaultBreakfastOn = false,
+            defaultLunchOn = true,
+            defaultDinnerOn = true
         )
 
-        // Breakfast: missing row -> resolved as OFF (0 units, isAutoCarried = true)
+        // Breakfast: disabled session -> resolved as OFF (0 units, isAutoCarried = false)
         val breakfast = effectiveMealService.getEffectiveMealStatus(
             member = member,
             date = date,
@@ -428,9 +428,9 @@ class MealLogicAndSecurityRegressionTest {
         )
         assertEquals(MealStatus.OFF, breakfast.status)
         assertEquals(BigDecimal.ZERO, breakfast.unitValue)
-        assertTrue(breakfast.isAutoCarried)
+        assertFalse(breakfast.isAutoCarried)
 
-        // Lunch: missing row -> resolved as ON (1.00 units, isAutoCarried = true)
+        // Lunch: enabled session missing row -> resolved as ON (1.00 units, isAutoCarried = false)
         val lunch = effectiveMealService.getEffectiveMealStatus(
             member = member,
             date = date,
@@ -442,7 +442,7 @@ class MealLogicAndSecurityRegressionTest {
         )
         assertEquals(MealStatus.ON, lunch.status)
         assertEquals(BigDecimal("1.00"), lunch.unitValue)
-        assertTrue(lunch.isAutoCarried)
+        assertFalse(lunch.isAutoCarried)
     }
 
     // =========================================================================
@@ -529,7 +529,7 @@ class MealLogicAndSecurityRegressionTest {
             mealService.toggleMeal("test@messmate.com", request)
         }
         assertEquals(HttpStatus.BAD_REQUEST, ex.statusCode)
-        assertTrue(ex.reason!!.contains("Cannot alter meal status for past dates"))
+        assertTrue(ex.reason!!.contains("Members cannot select dates"))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.example.messmate_backend.controller
 
+import com.example.messmate_backend.dto.LedgerSettlementDto
 import com.example.messmate_backend.dto.StartNewCycleRequest
 import com.example.messmate_backend.engine.CycleCalculationResult
 import com.example.messmate_backend.service.ActiveCycleDto
@@ -86,5 +87,32 @@ class CalculationController(
                 callerEmail = authentication.name
             )
         )
+    }
+
+    @GetMapping("/pending-settlements")
+    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
+    fun getPendingSettlements(
+        @RequestParam messId: String,
+        authentication: Authentication
+    ): ResponseEntity<List<LedgerSettlementDto>> {
+        return ResponseEntity.ok(calculationService.getPendingSettlements(messId, authentication.name))
+    }
+
+    @PostMapping("/settle-refund/{ledgerId}")
+    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
+    fun settleRefund(
+        @PathVariable ledgerId: String,
+        authentication: Authentication
+    ): ResponseEntity<LedgerSettlementDto> {
+        return ResponseEntity.ok(calculationService.settleRefund(ledgerId, authentication.name))
+    }
+
+    @PostMapping("/collect-due/{ledgerId}")
+    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
+    fun collectDue(
+        @PathVariable ledgerId: String,
+        authentication: Authentication
+    ): ResponseEntity<LedgerSettlementDto> {
+        return ResponseEntity.ok(calculationService.collectDue(ledgerId, authentication.name))
     }
 }

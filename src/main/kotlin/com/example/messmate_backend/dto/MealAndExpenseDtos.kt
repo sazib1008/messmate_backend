@@ -1,16 +1,36 @@
 package com.example.messmate_backend.dto
 
 import com.example.messmate_backend.model.enums.ExpenseCategory
+import com.example.messmate_backend.model.enums.LedgerEntryType
 import com.example.messmate_backend.model.enums.MealSession
 import com.example.messmate_backend.model.enums.MealStatus
 import com.fasterxml.jackson.annotation.JsonProperty
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 data class ToggleMealRequest(
-    val date: LocalDate,
     val session: MealSession,
-    val status: MealStatus
+    val status: MealStatus,
+    val date: LocalDate? = null
+)
+
+data class StickyMealToggleResponse(
+    val session: MealSession,
+    val currentStateToday: MealStatus,
+    val pendingState: MealStatus? = null,
+    val effectiveFrom: LocalDate,
+    val cutoffTime: String,
+    val isCutoffPassed: Boolean,
+    val unitValue: BigDecimal,
+    val message: String
+)
+
+data class ManagerMealOverrideRequest(
+    val memberId: String,
+    val session: MealSession,
+    val status: MealStatus,
+    val effectiveFrom: LocalDate? = null
 )
 
 data class DailyMealStatusDto(
@@ -19,7 +39,30 @@ data class DailyMealStatusDto(
     val session: MealSession,
     val status: MealStatus,
     val unitValue: BigDecimal,
-    val isAutoCarried: Boolean
+    val isAutoCarried: Boolean,
+    val currentStateToday: MealStatus = status,
+    val pendingState: MealStatus? = null,
+    val effectiveFrom: LocalDate = date,
+    val isLocked: Boolean = false,
+    val cutoffTime: String? = null,
+    val overriddenById: String? = null,
+    val overriddenAt: LocalDateTime? = null,
+    val message: String? = null
+)
+
+data class LedgerSettlementDto(
+    val id: String,
+    val userId: String,
+    val userFullName: String,
+    val userEmail: String,
+    val cycleId: String?,
+    val entryType: LedgerEntryType,
+    val amount: BigDecimal,
+    val status: String,
+    val description: String,
+    val settledById: String?,
+    val settledAt: LocalDateTime?,
+    val createdAt: LocalDateTime
 )
 
 data class BookGuestMealRequest(
@@ -67,7 +110,6 @@ data class SessionConfigDto(
 )
 
 data class DiningConfigDto(
-    val defaultCarryForward: Boolean,
     val defaultBreakfastOn: Boolean,
     val defaultLunchOn: Boolean,
     val defaultDinnerOn: Boolean,

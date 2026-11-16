@@ -2,12 +2,14 @@ package com.example.messmate_backend.controller
 
 import com.example.messmate_backend.dto.BookGuestMealRequest
 import com.example.messmate_backend.dto.DailyMealStatusDto
+import com.example.messmate_backend.dto.ManagerMealOverrideRequest
 import com.example.messmate_backend.dto.ToggleMealRequest
 import com.example.messmate_backend.service.GuestMealDto
 import com.example.messmate_backend.service.MealService
 import org.springframework.format.annotation.DateTimeFormat
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
+import org.springframework.security.access.prepost.PreAuthorize
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.core.userdetails.UserDetails
 import org.springframework.web.bind.annotation.*
@@ -25,6 +27,15 @@ class MealController(
         @RequestBody request: ToggleMealRequest
     ): ResponseEntity<DailyMealStatusDto> {
         return ResponseEntity.ok(mealService.toggleMeal(userDetails.username, request))
+    }
+
+    @PostMapping("/override")
+    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
+    fun overrideMeal(
+        @AuthenticationPrincipal userDetails: UserDetails,
+        @RequestBody request: ManagerMealOverrideRequest
+    ): ResponseEntity<DailyMealStatusDto> {
+        return ResponseEntity.ok(mealService.managerOverrideMeal(userDetails.username, request))
     }
 
     @GetMapping("/my-status")

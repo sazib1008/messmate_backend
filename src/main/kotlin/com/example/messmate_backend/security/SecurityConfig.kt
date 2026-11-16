@@ -52,6 +52,7 @@ class SecurityConfig(
                     .requestMatchers(HttpMethod.PUT, "/api/messes/*/config", "/api/meals/*/config").hasAnyRole("OWNER", "PRIMARY_MANAGER", "MANAGER")
                     .requestMatchers("/api/cycles/pause-day").hasAnyRole("OWNER", "PRIMARY_MANAGER", "MANAGER")
                     .requestMatchers("/api/cycles/new").hasAnyRole("OWNER", "PRIMARY_MANAGER", "MANAGER")
+                    .requestMatchers("/api/meals/override").hasAnyRole("OWNER", "PRIMARY_MANAGER", "MANAGER")
                     .requestMatchers(HttpMethod.GET, "/api/calculations/preview").authenticated()
                     .requestMatchers("/api/calculations/**").hasAnyRole("OWNER", "PRIMARY_MANAGER", "MANAGER")
                     .requestMatchers("/api/chef/**").hasAnyRole("CHEF", "OWNER", "PRIMARY_MANAGER", "MANAGER")
