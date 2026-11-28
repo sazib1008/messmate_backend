@@ -19,7 +19,8 @@ class ExpenseService(
     private val expenseRepository: ExpenseRepository,
     private val diningCycleRepository: DiningCycleRepository,
     private val membershipRepository: MessMembershipRepository,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     private val dhakaZone = ZoneId.of("Asia/Dhaka")
@@ -98,10 +99,7 @@ class ExpenseService(
     @Transactional(readOnly = true)
     fun listExpenses(messId: String, callerEmail: String? = null): List<ExpenseDto> {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }
-            membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
         }
 
         val expenses = expenseRepository.findAllByMessIdOrderByExpenseDateDesc(messId)

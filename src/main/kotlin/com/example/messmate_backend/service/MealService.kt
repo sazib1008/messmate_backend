@@ -2,7 +2,6 @@ package com.example.messmate_backend.service
 
 import com.example.messmate_backend.dto.BookGuestMealRequest
 import com.example.messmate_backend.dto.DailyMealStatusDto
-import com.example.messmate_backend.dto.ManagerMealOverrideRequest
 import com.example.messmate_backend.dto.ToggleMealRequest
 import com.example.messmate_backend.entity.DailyMealStatus
 import com.example.messmate_backend.entity.GuestMeal
@@ -250,115 +249,11 @@ class MealService(
             effectiveFrom = effectiveFrom,
             isLocked = isCutoffPassed,
             cutoffTime = cutoffTimeStr,
-            overriddenById = statusRecord.overriddenById,
-            overriddenAt = statusRecord.overriddenAt,
             message = if (isCutoffPassed) {
                 "Cutoff ($cutoffTimeStr Asia/Dhaka) passed. Status for today locked as $currentStateToday. Change to ${request.status} takes effect from tomorrow ($effectiveFrom)."
             } else {
                 "Meal status updated to ${request.status} effective today ($effectiveFrom)."
             }
-        )
-    }
-
-    @Transactional
-    fun managerOverrideMeal(managerEmail: String, request: ManagerMealOverrideRequest): DailyMealStatusDto {
-        val manager = userRepository.findByEmail(managerEmail)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Manager user not found") }
-
-        val membership = membershipRepository.findById(request.memberId)
-            .orElseGet {
-                membershipRepository.findByUserIdAndStatus(request.memberId, MembershipStatus.ACTIVE)
-                    .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Target member record not found") }
-            }
-
-        val managerMembership = membershipRepository.findByMessIdAndUserId(membership.messId, manager.id)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-
-        if (!managerMembership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only owners and managers can override member meals")
-        }
-
-        if (membership.role == UserRole.CHEF) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Chefs cannot dine or have meal allocations")
-        }
-
-        val messId = membership.messId
-        val cycle = diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.ACTIVE)
-            .orElseGet {
-                diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.EXPIRING)
-                    .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "No active dining cycle in this mess") }
-            }
-
-        val today = LocalDate.now(dhakaZone)
-        val targetDate = request.effectiveFrom ?: today
-        val session = request.session
-
-        val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElse(null)
-        val unitVal: BigDecimal = when (session) {
-            MealSession.BREAKFAST -> cycleConfig?.breakfastMultiplier ?: BigDecimal("0.50")
-            MealSession.LUNCH -> cycleConfig?.lunchMultiplier ?: BigDecimal("1.00")
-            MealSession.DINNER -> cycleConfig?.dinnerMultiplier ?: BigDecimal("1.00")
-        }
-
-        val manualRows = dailyMealStatusRepository.findAllByUserIdAndCycleIdOrderByDateAsc(membership.userId, cycle.id)
-            .filter { !it.isAutoCarried }
-
-        val oldEffective = effectiveMealService.getEffectiveMealStatus(
-            member = membership,
-            date = targetDate,
-            session = session,
-            cycleConfig = cycleConfig,
-            diningConfig = diningConfigRepository.findByMessId(messId).orElse(null),
-            pausedDays = cyclePausedDayRepository.findAllByCycleId(cycle.id),
-            manualRowsInCycle = manualRows,
-            forCalculation = false
-        )
-
-        // Delete any later rows in the cycle for this session
-        dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(
-            membership.userId, cycle.id, session, targetDate
-        )
-
-        val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(membership.userId, targetDate, session)
-        val statusRecord = if (existing.isPresent) {
-            val curr = existing.get()
-            curr.status = request.status
-            curr.unitValue = unitVal
-            curr.isAutoCarried = false
-            curr.overriddenById = manager.id
-            curr.overriddenAt = LocalDateTime.now()
-            dailyMealStatusRepository.save(curr)
-        } else {
-            dailyMealStatusRepository.save(
-                DailyMealStatus(
-                    cycleId = cycle.id,
-                    messId = messId,
-                    userId = membership.userId,
-                    date = targetDate,
-                    session = session,
-                    status = request.status,
-                    unitValue = unitVal,
-                    isAutoCarried = false,
-                    overriddenById = manager.id,
-                    overriddenAt = LocalDateTime.now()
-                )
-            )
-        }
-
-        logger.info("Manager override: manager=${manager.email} targetUser=${membership.userId} session=$session date=$targetDate oldState=${oldEffective.status} newState=${request.status}")
-
-        return DailyMealStatusDto(
-            id = statusRecord.id,
-            date = statusRecord.date,
-            session = statusRecord.session,
-            status = statusRecord.status,
-            unitValue = statusRecord.unitValue,
-            isAutoCarried = false,
-            currentStateToday = statusRecord.status,
-            effectiveFrom = targetDate,
-            overriddenById = manager.id,
-            overriddenAt = statusRecord.overriddenAt,
-            message = "Manager override applied successfully for ${membership.userId} from $targetDate."
         )
     }
 
@@ -557,9 +452,7 @@ class MealService(
                             pendingState = pendingState,
                             effectiveFrom = date,
                             isLocked = isCutoffPassed,
-                            cutoffTime = cutoffStr,
-                            overriddenById = rowOnDate?.overriddenById,
-                            overriddenAt = rowOnDate?.overriddenAt
+                            cutoffTime = cutoffStr
                         )
                     )
                 }

@@ -5,6 +5,7 @@ import com.example.messmate_backend.dto.WeeklyMenuDto
 import com.example.messmate_backend.entity.Menu
 import com.example.messmate_backend.entity.MenuItem
 import com.example.messmate_backend.model.enums.MealSession
+import com.example.messmate_backend.model.enums.MembershipStatus
 import com.example.messmate_backend.repository.*
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
@@ -24,7 +25,8 @@ class MenuService(
     private val diningConfigRepository: DiningConfigurationRepository,
     private val sessionConfigRepository: MealSessionConfigRepository,
     private val membershipRepository: MessMembershipRepository,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val messAuthService: MessAuthorizationService
 ) {
     private val logger = LoggerFactory.getLogger(MenuService::class.java)
 
@@ -67,7 +69,11 @@ class MenuService(
     }
 
     @Transactional
-    fun getActiveWeeklyMenu(messId: String): WeeklyMenuDto {
+    fun getActiveWeeklyMenu(messId: String, callerEmail: String? = null): WeeklyMenuDto {
+        if (callerEmail != null) {
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
+        }
+
         val enabledSessions = getActiveSessionsForMess(messId)
         val menu = getOrCreateActiveMenu(messId)
 
@@ -106,7 +112,11 @@ class MenuService(
     }
 
     @Transactional
-    fun getTodayMenu(messId: String): List<MenuItemDto> {
+    fun getTodayMenu(messId: String, callerEmail: String? = null): List<MenuItemDto> {
+        if (callerEmail != null) {
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
+        }
+
         val enabledSessions = getActiveSessionsForMess(messId)
         val menu = getOrCreateActiveMenu(messId) ?: return emptyList()
 
@@ -144,8 +154,8 @@ class MenuService(
                 .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }
             val membership = membershipRepository.findByMessIdAndUserId(messId, caller.id)
                 .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-            if (!membership.role.isOwnerOrManager) {
-                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can add menu items")
+            if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can add menu items")
             }
         }
 
@@ -193,8 +203,8 @@ class MenuService(
                 .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }
             val membership = membershipRepository.findByMessIdAndUserId(menu.messId, caller.id)
                 .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-            if (!membership.role.isOwnerOrManager) {
-                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can delete menu items")
+            if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can delete menu items")
             }
         }
 

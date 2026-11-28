@@ -152,16 +152,17 @@ class ManagerAndChefControllers(
         @RequestParam messId: String,
         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) startDate: LocalDate,
         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) endDate: LocalDate,
-        @RequestParam(defaultValue = "json") format: String
+        @RequestParam(defaultValue = "json") format: String,
+        authentication: Authentication
     ): ResponseEntity<Any> {
         return if (format.lowercase() == "csv") {
-            val csvData = mealExportService.exportToCsv(messId, startDate, endDate)
+            val csvData = mealExportService.exportToCsv(messId, startDate, endDate, authentication.name)
             ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"messmate_meal_roster_${startDate}_${endDate}.csv\"")
                 .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
                 .body(csvData)
         } else {
-            val jsonData = mealExportService.getExportRows(messId, startDate, endDate)
+            val jsonData = mealExportService.getExportRows(messId, startDate, endDate, authentication.name)
             ResponseEntity.ok(jsonData)
         }
     }

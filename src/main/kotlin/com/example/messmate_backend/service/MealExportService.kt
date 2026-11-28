@@ -18,11 +18,21 @@ class MealExportService(
     private val messMembershipRepository: MessMembershipRepository,
     private val dailyMealStatusRepository: DailyMealStatusRepository,
     private val guestMealRepository: GuestMealRepository,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     @Transactional(readOnly = true)
-    fun getExportRows(messId: String, startDate: LocalDate, endDate: LocalDate): List<MealStatusExportRow> {
+    fun getExportRows(
+        messId: String,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        callerEmail: String? = null
+    ): List<MealStatusExportRow> {
+        val callerAuth = callerEmail?.let { messAuthService.requireActiveMemberInMess(messId, it) }
+        val callerUserId = callerAuth?.first?.id
+        val canViewEmails = callerAuth?.second?.role?.isOwnerOrManager ?: true
+
         if (startDate.isAfter(endDate)) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "startDate cannot be after endDate")
         }
@@ -58,7 +68,7 @@ class MealExportService(
                             date = date,
                             session = session,
                             studentName = user.fullName,
-                            studentEmail = user.email,
+                            studentEmail = if (canViewEmails || member.userId == callerUserId) user.email else "",
                             status = mealStatus.name,
                             guestCount = guestCount,
                             notes = notes
@@ -73,8 +83,13 @@ class MealExportService(
     }
 
     @Transactional(readOnly = true)
-    fun exportToCsv(messId: String, startDate: LocalDate, endDate: LocalDate): String {
-        val rows = getExportRows(messId, startDate, endDate)
+    fun exportToCsv(
+        messId: String,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        callerEmail: String? = null
+    ): String {
+        val rows = getExportRows(messId, startDate, endDate, callerEmail)
         val sb = StringBuilder()
         sb.append("Date,Session,Student Name,Email,Status,Guest Count,Notes\n")
 

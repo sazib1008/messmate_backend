@@ -221,7 +221,7 @@ if (request.defaultCarryForward) {
   - *Original audit gap:* When concluding with `defaultCarryForward = false`, member surplus silently vanished without ledger records or warnings.
   - *Resolved behavior:*
     1. Manager cannot finalize or start a new cycle with `defaultCarryForward = false` if any member has `netBalance > 0` without explicit acknowledgement (`confirmForfeitSurplus = true`). The UI surfaces affected members and surplus amounts in a confirmation step.
-    2. When carry-forward is disabled, an immutable `BalanceLedger` entry (`entryType = REFUND_DUE`) is always written recording the refund owed, ensuring complete financial auditability.
+    2. A `BalanceLedger` entry (`entryType = REFUND_DUE` or `DUES`, `status = PENDING`) is written recording the refund owed or due payable; its settlement metadata (`status`, `settledById`, `settledAt`) is updated to `SETTLED` when resolved offline (amounts are not overwritten).
 - ⚠️ Carry-forward ledger entry uses findFirstByUserIdOrderByCreatedAtDesc (cross-cycle global ledger) — correct by design but noteworthy
 
 **Status: ✅ Verified working** (Fixed: Sep 2026 — surplus confirmation required & REFUND_DUE ledger entry recorded)

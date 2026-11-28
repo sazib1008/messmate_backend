@@ -545,9 +545,10 @@ class MealLogicAndSecurityRegressionTest {
         val menuService = mock(MenuService::class.java)
         val notificationService = mock(NotificationService::class.java)
 
+        val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
         val messService = MessService(
             messRepo, membershipRepo, userRepo, diningConfigRepo, sessionConfigRepo,
-            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService
+            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService, messAuthService
         )
 
         val attacker = User(id = "u_attacker", email = "attacker@othermess.com")
@@ -575,7 +576,8 @@ class MealLogicAndSecurityRegressionTest {
         val membershipRepo = mock(MessMembershipRepository::class.java)
         val userRepo = mock(UserRepository::class.java)
 
-        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo)
+        val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
+        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo, messAuthService)
 
         val manager = User(id = "u_mgr", email = "mgr@messmate.com")
         val membership = MessMembership(id = "m1", messId = "mess1", userId = "u_mgr", role = UserRole.PRIMARY_MANAGER, status = MembershipStatus.ACTIVE)

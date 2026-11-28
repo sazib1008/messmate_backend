@@ -22,7 +22,8 @@ class DepositService(
     private val diningCycleRepository: DiningCycleRepository,
     private val balanceLedgerRepository: BalanceLedgerRepository,
     private val userRepository: UserRepository,
-    private val notificationService: NotificationService
+    private val notificationService: NotificationService,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     private fun resolveUserId(identifier: String): String {
@@ -127,8 +128,8 @@ class DepositService(
         val reviewerMembership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualReviewerId)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "Reviewer does not belong to this Meal") }
 
-        if (!reviewerMembership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can review deposits")
+        if (reviewerMembership.status != MembershipStatus.ACTIVE || !reviewerMembership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Meal Owner or Managers can review deposits")
         }
 
         deposit.approvedById = actualReviewerId
@@ -192,14 +193,12 @@ class DepositService(
 
     @Transactional(readOnly = true)
     fun getDepositById(depositId: String, callerUserId: String): DepositResponse {
-        val actualCallerId = resolveUserId(callerUserId)
         val deposit = depositRepository.findById(depositId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit not found with ID: $depositId") }
 
-        val callerMembership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualCallerId)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "User does not belong to this Meal") }
+        val (caller, callerMembership) = messAuthService.requireActiveMemberInMess(deposit.messId, callerUserId)
 
-        if (!callerMembership.role.isOwnerOrManager && deposit.userId != actualCallerId) {
+        if (!callerMembership.role.isOwnerOrManager && deposit.userId != caller.id) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Students can only view their own deposit records")
         }
 
@@ -226,8 +225,8 @@ class DepositService(
         val membership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualManagerId)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "Manager does not belong to this Meal") }
 
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can edit deposits")
+        if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Meal Owner or Managers can edit deposits")
         }
 
         // Patch only non-financial fields; amount stays untouched

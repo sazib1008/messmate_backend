@@ -160,7 +160,7 @@ class StickyMealStateHermeticTest {
         assertEquals(MealStatus.ON, resD1.status)
         assertEquals(MealStatus.ON, resD2.status)
 
-        // Manager overrides Day 2 to OFF
+        // Student toggles Day 2 to OFF
         val offRow = dailyMealStatusRepository.save(
             DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = d2, session = MealSession.LUNCH, status = MealStatus.OFF, unitValue = BigDecimal.ZERO)
         )
@@ -172,7 +172,7 @@ class StickyMealStateHermeticTest {
         assertEquals(MealStatus.OFF, resD2.status)
         assertEquals(MealStatus.OFF, resD3.status, "Day 3 must carry OFF forward from Day 2")
 
-        // Manager overrides Day 4 back to ON
+        // Student toggles Day 4 back to ON
         val onRow = dailyMealStatusRepository.save(
             DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = d4, session = MealSession.LUNCH, status = MealStatus.ON, unitValue = BigDecimal("1.00"))
         )
@@ -252,13 +252,17 @@ class StickyMealStateHermeticTest {
         assertEquals(MealStatus.ON, afterCutoffRes.pendingState, "Pending state for tomorrow is ON")
     }
 
-    // SCENARIO 5: Manager override works after cutoff, audited; chef cannot dine; chef cannot toggle meals
+    // SCENARIO 5: Chef cannot dine/toggle meals; manager can toggle only their own meal
     @Test
     @Transactional
-    fun `scenario 5 - manager override is audited and chef restrictions enforced`() {
+    fun `scenario 5 - chef restrictions enforced and manager toggles only own meal`() {
         val (mess, managerEmail, studentEmail) = createTestMessWithMembers("s5")
         val student = userRepository.findByEmail(studentEmail).orElseThrow()
-        val studentMembership = membershipRepository.findByUserIdAndStatus(student.id, MembershipStatus.ACTIVE).orElseThrow()
+        val manager = userRepository.findByEmail(managerEmail).orElseThrow()
+        val cycle = diningCycleRepository.findFirstByMessIdAndStatus(mess.id, CycleStatus.ACTIVE).orElseThrow()
+        val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElseThrow()
+        cycleConfig.lunchCutoff = "23:59"
+        cycleConfigRepository.save(cycleConfig)
 
         // Create Chef
         val chefEmail = "chef_s5_${UUID.randomUUID().toString().take(6)}@univ.edu"
@@ -274,30 +278,25 @@ class StickyMealStateHermeticTest {
         }
         assertTrue(chefEx.reason?.contains("Chefs cannot book or toggle meals") == true)
 
-        // 2. Manager cannot override Chef meals
-        val chefOverrideEx = assertThrows<ResponseStatusException> {
-            mealService.managerOverrideMeal(
-                managerEmail,
-                ManagerMealOverrideRequest(memberId = chefUser.id, session = MealSession.LUNCH, status = MealStatus.ON)
-            )
-        }
-        assertTrue(chefOverrideEx.reason?.contains("Chefs cannot dine") == true)
+        // 2. Chef is excluded from headcount and cycle settlement
+        val today = LocalDate.now(dhakaZone)
+        val headcount = chefService.getDailyHeadcount(mess.id, today, chefEmail)
+        val lunchHeadcount = headcount.sessions.first { it.session == MealSession.LUNCH }
+        assertEquals(2, lunchHeadcount.studentOnCount, "Only manager + student counted, chef excluded")
 
-        // 3. Manager override for student is audited
-        val overrideRes = mealService.managerOverrideMeal(
-            managerEmail,
-            ManagerMealOverrideRequest(
-                memberId = studentMembership.id,
-                session = MealSession.LUNCH,
-                status = MealStatus.OFF,
-                effectiveFrom = LocalDate.now(dhakaZone)
-            )
-        )
-        assertEquals(MealStatus.OFF, overrideRes.status)
+        val calc = cycleCalculationService.calculateAndSave(mess.id, isFinal = false, callerEmail = managerEmail)
+        assertTrue(calc.memberSummaries.none { it.userId == chefUser.id }, "Chef must never appear in billing summaries")
 
-        val persisted = dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, LocalDate.now(dhakaZone), MealSession.LUNCH).orElseThrow()
-        assertNotNull(persisted.overriddenById, "Must audit manager user ID")
-        assertNotNull(persisted.overriddenAt, "Must audit manager override timestamp")
+        // 3. Manager toggles their own meal OFF; student remains ON
+        val mgrToggle = mealService.toggleMeal(managerEmail, ToggleMealRequest(session = MealSession.LUNCH, status = MealStatus.OFF))
+        assertEquals(MealStatus.OFF, mgrToggle.status)
+
+        val studentStatuses = mealService.getStudentMealStatuses(studentEmail, today, today)
+        val studentLunch = studentStatuses.first { it.session == MealSession.LUNCH }
+        assertEquals(MealStatus.ON, studentLunch.status, "Manager toggling own meal must not change student's meal")
+
+        val updatedHeadcount = chefService.getDailyHeadcount(mess.id, today, chefEmail)
+        assertEquals(1, updatedHeadcount.sessions.first { it.session == MealSession.LUNCH }.studentOnCount)
     }
 
     // SCENARIO 6: Paused day: units 0 on that day, sticky chain resumes after it
@@ -427,37 +426,44 @@ class StickyMealStateHermeticTest {
     @Test
     @Transactional
     fun `scenario 9 - later manual rows cleaned and pending row replacement`() {
-        val (mess, managerEmail, studentEmail) = createTestMessWithMembers("s9")
+        val (mess, _, studentEmail) = createTestMessWithMembers("s9")
         val student = userRepository.findByEmail(studentEmail).orElseThrow()
-        val membership = membershipRepository.findByUserIdAndStatus(student.id, MembershipStatus.ACTIVE).orElseThrow()
         val cycle = diningCycleRepository.findFirstByMessIdAndStatus(mess.id, CycleStatus.ACTIVE).orElseThrow()
+        val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElseThrow()
 
         val today = LocalDate.now(dhakaZone)
         val tomorrow = today.plusDays(1)
         val dayAfter = today.plusDays(2)
 
-        // Seed manual row for dayAfter
+        // Seed manual rows for tomorrow and dayAfter
         dailyMealStatusRepository.save(
-            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = dayAfter, session = MealSession.LUNCH, status = MealStatus.OFF, isAutoCarried = false)
+            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = tomorrow, session = MealSession.LUNCH, status = MealStatus.OFF, isAutoCarried = false)
+        )
+        dailyMealStatusRepository.save(
+            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = dayAfter, session = MealSession.LUNCH, status = MealStatus.ON, isAutoCarried = false)
         )
         assertTrue(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, dayAfter, MealSession.LUNCH).isPresent)
 
-        // Manager overrides for tomorrow -> dayAfter manual row must be deleted!
-        mealService.managerOverrideMeal(
-            managerEmail,
-            ManagerMealOverrideRequest(memberId = membership.id, session = MealSession.LUNCH, status = MealStatus.ON, effectiveFrom = tomorrow)
-        )
-        assertFalse(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, dayAfter, MealSession.LUNCH).isPresent, "Later rows must be cleaned")
+        // Before cutoff: toggling today cleans all later manual rows (tomorrow & dayAfter)
+        cycleConfig.lunchCutoff = "23:59"
+        cycleConfigRepository.save(cycleConfig)
 
-        // Cutoff test: simulate after cutoff
-        val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElseThrow()
+        mealService.toggleMeal(studentEmail, ToggleMealRequest(session = MealSession.LUNCH, status = MealStatus.ON))
+        assertFalse(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, tomorrow, MealSession.LUNCH).isPresent, "Tomorrow row must be cleaned on before-cutoff toggle")
+        assertFalse(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, dayAfter, MealSession.LUNCH).isPresent, "Later rows must be cleaned on before-cutoff toggle")
+
+        // Re-seed a dayAfter manual row and simulate after cutoff
+        dailyMealStatusRepository.save(
+            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = student.id, date = dayAfter, session = MealSession.LUNCH, status = MealStatus.ON, isAutoCarried = false)
+        )
         cycleConfig.lunchCutoff = "00:00" // Cutoff has passed
         cycleConfigRepository.save(cycleConfig)
 
-        // Toggle OFF after cutoff -> creates pending tomorrow row
+        // Toggle OFF after cutoff -> creates pending tomorrow row and deletes dayAfter row
         val res1 = mealService.toggleMeal(studentEmail, ToggleMealRequest(session = MealSession.LUNCH, status = MealStatus.OFF))
         assertEquals(MealStatus.OFF, res1.pendingState)
         assertTrue(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, tomorrow, MealSession.LUNCH).isPresent)
+        assertFalse(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, dayAfter, MealSession.LUNCH).isPresent, "Later rows after tomorrow must be cleaned")
 
         // Toggle back to ON after cutoff -> removes pending tomorrow row!
         val res2 = mealService.toggleMeal(studentEmail, ToggleMealRequest(session = MealSession.LUNCH, status = MealStatus.ON))
@@ -465,79 +471,141 @@ class StickyMealStateHermeticTest {
         assertFalse(dailyMealStatusRepository.findByUserIdAndDateAndSession(student.id, tomorrow, MealSession.LUNCH).isPresent)
     }
 
-    // SCENARIO 10: BDT 6,180 expense scenario gives sensible rate with all members counted; rate sanity guard
+    // SCENARIO 10: Worked 4-member example (MEAL_VARIABLE 6,180 + FIXED_OVERHEAD 2,000 = 8,180; units 28/14/7/7)
     @Test
     @Transactional
-    fun `scenario 10 - 6180 BDT expense scenario calculates sensible rate and sanity guard works`() {
-        val (mess, managerEmail, studentEmail) = createTestMessWithMembers("s10")
-        val manager = userRepository.findByEmail(managerEmail).orElseThrow()
-        val student = userRepository.findByEmail(studentEmail).orElseThrow()
+    fun `scenario 10 - worked 4-member example calculates exact meal rate bills and net balances`() {
+        val (mess, managerEmail, member2Email) = createTestMessWithMembers("s10")
+        val member1 = userRepository.findByEmail(managerEmail).orElseThrow()
+        val member2 = userRepository.findByEmail(member2Email).orElseThrow()
         val cycle = diningCycleRepository.findFirstByMessIdAndStatus(mess.id, CycleStatus.ACTIVE).orElseThrow()
 
-        // Backdate cycle start to 14 days ago to simulate Nov 3 -> Nov 16 elapsed period
-        val cycleStart = LocalDate.now(dhakaZone).minusDays(13)
+        // Add Member 3 and Member 4
+        val uid = UUID.randomUUID().toString().take(6)
+        val member3Email = "s10_m3_$uid@univ.edu"
+        val member4Email = "s10_m4_$uid@univ.edu"
+        authService.register(RegisterRequest(email = member3Email, password = "Password123!", fullName = "Member 3", roomNumber = "S3"))
+        authService.register(RegisterRequest(email = member4Email, password = "Password123!", fullName = "Member 4", roomNumber = "S4"))
+        val member3 = userRepository.findByEmail(member3Email).orElseThrow()
+        val member4 = userRepository.findByEmail(member4Email).orElseThrow()
+
+        val cycleStart = LocalDate.now(dhakaZone).minusDays(13) // 14 elapsed days inclusive
+        val midJoinDate = cycleStart.plusDays(7) // 7 elapsed days inclusive
         cycle.startDate = cycleStart
         diningCycleRepository.save(cycle)
 
         val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElseThrow()
         cycleConfig.breakfastEnabled = false
+        cycleConfig.lunchEnabled = true
+        cycleConfig.dinnerEnabled = true
+        cycleConfig.lunchMultiplier = BigDecimal("1.00")
+        cycleConfig.dinnerMultiplier = BigDecimal("1.00")
         cycleConfigRepository.save(cycleConfig)
 
-        val managerMembership = membershipRepository.findByMessIdAndUserId(mess.id, manager.id).orElseThrow()
-        managerMembership.joinDate = cycleStart.atStartOfDay()
-        membershipRepository.save(managerMembership)
+        // Member 1: 14 days * 2 sessions = 28.00 units
+        val m1Membership = membershipRepository.findByMessIdAndUserId(mess.id, member1.id).orElseThrow()
+        m1Membership.joinDate = cycleStart.atStartOfDay()
+        membershipRepository.save(m1Membership)
 
-        val studentMembership = membershipRepository.findByUserIdAndStatus(student.id, MembershipStatus.ACTIVE).orElseThrow()
-        studentMembership.joinDate = cycleStart.atStartOfDay()
-        membershipRepository.save(studentMembership)
+        // Member 2: 7 days * 2 sessions = 14.00 units
+        val m2Membership = membershipRepository.findByMessIdAndUserId(mess.id, member2.id).orElseThrow()
+        m2Membership.joinDate = midJoinDate.atStartOfDay()
+        membershipRepository.save(m2Membership)
 
-        // Record BDT 6,180 expense
-        expenseRepository.save(
-            Expense(
-                messId = mess.id,
-                cycleId = cycle.id,
-                recordedById = manager.id,
-                category = ExpenseCategory.MEAL_VARIABLE,
-                amount = BigDecimal("6180.00"),
-                title = "Monthly Bazar Expenses",
-                expenseDate = LocalDate.now(dhakaZone)
+        // Member 3 & 4: 7 days * 1 session (Lunch ON, Dinner OFF from join date) = 7.00 units each
+        membershipRepository.save(MessMembership(messId = mess.id, userId = member3.id, role = UserRole.MEMBER, status = MembershipStatus.ACTIVE, joinDate = midJoinDate.atStartOfDay()))
+        membershipRepository.save(MessMembership(messId = mess.id, userId = member4.id, role = UserRole.MEMBER, status = MembershipStatus.ACTIVE, joinDate = midJoinDate.atStartOfDay()))
+
+        dailyMealStatusRepository.save(
+            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = member3.id, date = midJoinDate, session = MealSession.DINNER, status = MealStatus.OFF, unitValue = BigDecimal.ZERO, isAutoCarried = false)
+        )
+        dailyMealStatusRepository.save(
+            DailyMealStatus(cycleId = cycle.id, messId = mess.id, userId = member4.id, date = midJoinDate, session = MealSession.DINNER, status = MealStatus.OFF, unitValue = BigDecimal.ZERO, isAutoCarried = false)
+        )
+
+        // Approved deposits: 5,000 / 2,000 / 2,000 / 1,000 (sum = 10,000)
+        listOf(
+            member1.id to BigDecimal("5000.00"),
+            member2.id to BigDecimal("2000.00"),
+            member3.id to BigDecimal("2000.00"),
+            member4.id to BigDecimal("1000.00")
+        ).forEach { (userId, amt) ->
+            depositRepository.save(
+                Deposit(messId = mess.id, cycleId = cycle.id, userId = userId, amount = amt, status = DepositStatus.APPROVED, depositDate = LocalDateTime.now(dhakaZone))
             )
+        }
+
+        // Expenses: MEAL_VARIABLE 6,180 + FIXED_OVERHEAD 2,000 = 8,180
+        expenseRepository.save(
+            Expense(messId = mess.id, cycleId = cycle.id, recordedById = member1.id, category = ExpenseCategory.MEAL_VARIABLE, amount = BigDecimal("6180.00"), title = "Groceries", expenseDate = LocalDate.now(dhakaZone))
+        )
+        expenseRepository.save(
+            Expense(messId = mess.id, cycleId = cycle.id, recordedById = member1.id, category = ExpenseCategory.FIXED_OVERHEAD, amount = BigDecimal("2000.00"), title = "Cook & Utilities", expenseDate = LocalDate.now(dhakaZone))
         )
 
         val calc = cycleCalculationService.calculateAndSave(mess.id, isFinal = false, callerEmail = managerEmail)
-        assertEquals(BigDecimal("56.00"), calc.totalCountedUnits.setScale(2, RoundingMode.HALF_UP), "Total units must be 56.00 (2 members * 14 days * 2 sessions)")
-        assertEquals(0, BigDecimal("110.36").compareTo(calc.mealRate.setScale(2, RoundingMode.HALF_UP)), "Meal rate should be exactly 110.36 for 56 units")
-        assertFalse(calc.isRateAnomalous, "Sanity guard must not trigger for valid 110.36 rate")
+        assertEquals(BigDecimal("56.00"), calc.totalCountedUnits.setScale(2, RoundingMode.HALF_UP))
+        assertEquals(0, BigDecimal("8180.00").compareTo(calc.totalExpenses))
+        assertEquals(BigDecimal("110.3571"), calc.mealRate)
+        assertFalse(calc.isRateAnomalous, "Sanity guard must not trigger for valid 110.3571 rate")
+
+        val s1 = calc.memberSummaries.first { it.userId == member1.id }
+        val s2 = calc.memberSummaries.first { it.userId == member2.id }
+        val s3 = calc.memberSummaries.first { it.userId == member3.id }
+        val s4 = calc.memberSummaries.first { it.userId == member4.id }
+
+        assertEquals(BigDecimal("28.00"), s1.totalMemberUnits)
+        assertEquals(BigDecimal("14.00"), s2.totalMemberUnits)
+        assertEquals(BigDecimal("7.00"), s3.totalMemberUnits)
+        assertEquals(BigDecimal("7.00"), s4.totalMemberUnits)
+
+        assertEquals(BigDecimal("3590.00"), s1.totalCost)
+        assertEquals(BigDecimal("2045.00"), s2.totalCost)
+        assertEquals(BigDecimal("1272.50"), s3.totalCost)
+        assertEquals(BigDecimal("1272.50"), s4.totalCost)
+
+        assertEquals(BigDecimal("1410.00"), s1.netBalance)
+        assertEquals(BigDecimal("-45.00"), s2.netBalance)
+        assertEquals(BigDecimal("727.50"), s3.netBalance)
+        assertEquals(BigDecimal("-272.50"), s4.netBalance)
+
+        val totalNet = calc.memberSummaries.fold(BigDecimal.ZERO) { acc, s -> acc.add(s.netBalance) }
+        assertEquals(BigDecimal("1820.00"), totalNet)
     }
 
-    // SCENARIO 11: Authorization: cross-mess isolation; students cannot call manager override
+    // SCENARIO 11: Authorization: cross-mess isolation and non-manager rejection
     @Test
     @Transactional
     fun `scenario 11 - authorization checks cross mess and non manager rejection`() {
         val (messA, _, studentA) = createTestMessWithMembers("s11_a")
-        val (messB, _, _) = createTestMessWithMembers("s11_b")
+        val (_, managerB, _) = createTestMessWithMembers("s11_b")
 
-        val studentUserA = userRepository.findByEmail(studentA).orElseThrow()
-        val membershipA = membershipRepository.findByUserIdAndStatus(studentUserA.id, MembershipStatus.ACTIVE).orElseThrow()
-
-        // Student cannot call manager override
-        val exStudent = assertThrows<ResponseStatusException> {
-            mealService.managerOverrideMeal(
-                studentA,
-                ManagerMealOverrideRequest(memberId = membershipA.id, session = MealSession.LUNCH, status = MealStatus.OFF)
-            )
+        // Student cannot finalize cycle or access pending settlements
+        val exStudentFinalize = assertThrows<ResponseStatusException> {
+            cycleCalculationService.calculateAndSave(messA.id, isFinal = true, callerEmail = studentA)
         }
-        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exStudent.statusCode)
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exStudentFinalize.statusCode)
 
-        // Manager of Mess B cannot override member in Mess A
-        val (_, managerB, _) = createTestMessWithMembers("s11_b_mgr")
-        val exCrossMess = assertThrows<ResponseStatusException> {
-            mealService.managerOverrideMeal(
-                managerB,
-                ManagerMealOverrideRequest(memberId = membershipA.id, session = MealSession.LUNCH, status = MealStatus.OFF)
-            )
+        val exStudentSettlements = assertThrows<ResponseStatusException> {
+            cycleCalculationService.getPendingSettlements(messA.id, studentA)
         }
-        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exCrossMess.statusCode)
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exStudentSettlements.statusCode)
+
+        // Manager of Mess B cannot finalize, view settlements, or view headcount of Mess A
+        val exCrossFinalize = assertThrows<ResponseStatusException> {
+            cycleCalculationService.calculateAndSave(messA.id, isFinal = true, callerEmail = managerB)
+        }
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exCrossFinalize.statusCode)
+
+        val exCrossSettlements = assertThrows<ResponseStatusException> {
+            cycleCalculationService.getPendingSettlements(messA.id, managerB)
+        }
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exCrossSettlements.statusCode)
+
+        val exCrossHeadcount = assertThrows<ResponseStatusException> {
+            chefService.getDailyHeadcount(messA.id, LocalDate.now(dhakaZone), managerB)
+        }
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exCrossHeadcount.statusCode)
     }
 
     // SCENARIO 12: Carry-forward removed; finalize writes REFUND_DUE and DUES; manager settlement flow

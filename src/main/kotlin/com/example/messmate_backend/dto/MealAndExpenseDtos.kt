@@ -26,13 +26,6 @@ data class StickyMealToggleResponse(
     val message: String
 )
 
-data class ManagerMealOverrideRequest(
-    val memberId: String,
-    val session: MealSession,
-    val status: MealStatus,
-    val effectiveFrom: LocalDate? = null
-)
-
 data class DailyMealStatusDto(
     val id: String,
     val date: LocalDate,
@@ -45,8 +38,6 @@ data class DailyMealStatusDto(
     val effectiveFrom: LocalDate = date,
     val isLocked: Boolean = false,
     val cutoffTime: String? = null,
-    val overriddenById: String? = null,
-    val overriddenAt: LocalDateTime? = null,
     val message: String? = null
 )
 

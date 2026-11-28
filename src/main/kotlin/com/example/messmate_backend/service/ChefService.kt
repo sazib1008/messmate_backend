@@ -28,16 +28,14 @@ class ChefService(
     private val cycleConfigRepository: CycleConfigurationRepository,
     private val cyclePausedDayRepository: CyclePausedDayRepository,
     private val userRepository: UserRepository,
-    private val effectiveMealService: EffectiveMealService
+    private val effectiveMealService: EffectiveMealService,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     @Transactional(readOnly = true)
     fun getDailyHeadcount(messId: String, date: LocalDate, callerEmail: String? = null): ChefDailyHeadcountResponse {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-            membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+            messAuthService.requireActiveChefOrManagerInMess(messId, callerEmail)
         }
 
         val mess = messRepository.findById(messId)

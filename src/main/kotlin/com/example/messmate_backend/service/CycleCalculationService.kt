@@ -72,7 +72,8 @@ class CycleCalculationService(
     private val userRepository: UserRepository,
     private val diningConfigRepository: DiningConfigurationRepository,
     private val notificationService: NotificationService,
-    private val effectiveMealService: EffectiveMealService
+    private val effectiveMealService: EffectiveMealService,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     private val dhakaZone = ZoneId.of("Asia/Dhaka")
@@ -80,10 +81,7 @@ class CycleCalculationService(
     @Transactional
     fun getActiveCycle(messId: String, callerEmail: String? = null): ActiveCycleDto {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-            membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
         }
 
         val today = LocalDate.now(dhakaZone)
@@ -177,8 +175,8 @@ class CycleCalculationService(
                 .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
             val membership = membershipRepository.findByMessIdAndUserId(request.messId, caller.id)
                 .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-            if (!membership.role.isOwnerOrManager) {
-                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can pause dining days")
+            if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can pause dining days")
             }
         }
 
@@ -187,6 +185,28 @@ class CycleCalculationService(
                 diningCycleRepository.findFirstByMessIdAndStatus(request.messId, CycleStatus.EXPIRING)
                     .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "No active cycle found") }
             }
+
+        val today = LocalDate.now(dhakaZone)
+        if (!request.pausedDate.isAfter(today)) {
+            throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "A day-off must be declared by 23:59 of the previous day (Asia/Dhaka). Today ($today) and past dates cannot be paused."
+            )
+        }
+
+        val allPausedDays = cyclePausedDayRepository.findAllByCycleId(cycle.id)
+        val currentScheduledEnd = CycleTimeline(
+            startDate = cycle.startDate,
+            targetActiveDays = cycle.targetActiveDays,
+            pausedDates = allPausedDays.filter { it.session == null }.map { it.pausedDate }.toSet()
+        ).calculateScheduledEndDate()
+
+        if (request.pausedDate.isBefore(cycle.startDate) || request.pausedDate.isAfter(currentScheduledEnd)) {
+            throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Paused date (${request.pausedDate}) must fall within the active cycle (${cycle.startDate} to $currentScheduledEnd)."
+            )
+        }
 
         val existingPauses = cyclePausedDayRepository.findAllByCycleIdAndPausedDate(cycle.id, request.pausedDate)
         if (request.session == null) {
@@ -218,12 +238,10 @@ class CycleCalculationService(
         callerEmail: String? = null
     ): CycleCalculationResult {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-            val membership = membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-            if (isFinal && !membership.role.isOwnerOrManager) {
-                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can finalize cycle settlement")
+            if (isFinal) {
+                messAuthService.requireActiveManagerInMess(messId, callerEmail, "finalize cycle settlement")
+            } else {
+                messAuthService.requireActiveMemberInMess(messId, callerEmail)
             }
         }
 
@@ -450,8 +468,8 @@ class CycleCalculationService(
         val membership = membershipRepository.findByMessIdAndUserId(messId, caller.id)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Meal") }
 
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can start a new cycle")
+        if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Meal Owner or Managers can start a new cycle")
         }
 
         // Check if there is an active cycle
@@ -532,10 +550,7 @@ class CycleCalculationService(
     @Transactional(readOnly = true)
     fun getCycleHistory(messId: String, callerEmail: String? = null): List<PastCycleSummaryDto> {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-            membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
         }
 
         val cycles = diningCycleRepository.findAllByMessIdOrderByCycleNumberDesc(messId)
@@ -566,8 +581,8 @@ class CycleCalculationService(
         val membership = membershipRepository.findByMessIdAndUserId(ledger.messId, caller.id)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
 
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can settle refunds")
+        if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can settle refunds")
         }
 
         if (ledger.entryType != LedgerEntryType.REFUND_DUE) {
@@ -607,8 +622,8 @@ class CycleCalculationService(
         val membership = membershipRepository.findByMessIdAndUserId(ledger.messId, caller.id)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
 
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can collect dues")
+        if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can collect dues")
         }
 
         if (ledger.entryType != LedgerEntryType.DUES) {
@@ -639,15 +654,7 @@ class CycleCalculationService(
 
     @Transactional(readOnly = true)
     fun getPendingSettlements(messId: String, callerEmail: String): List<LedgerSettlementDto> {
-        val caller = userRepository.findByEmail(callerEmail)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-
-        val membership = membershipRepository.findByMessIdAndUserId(messId, caller.id)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
-
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Mess Owner or Managers can view settlement ledger")
-        }
+        messAuthService.requireActiveManagerInMess(messId, callerEmail, "view settlement ledger")
 
         val entries = balanceLedgerRepository.findAllByMessIdAndStatusOrderByCreatedAtDesc(messId, "PENDING")
             .filter { it.entryType == LedgerEntryType.REFUND_DUE || it.entryType == LedgerEntryType.DUES }

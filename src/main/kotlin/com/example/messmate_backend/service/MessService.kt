@@ -25,7 +25,8 @@ class MessService(
     private val cycleConfigRepository: CycleConfigurationRepository,
     private val joinRequestRepository: MealJoinRequestRepository,
     private val menuService: MenuService,
-    private val notificationService: NotificationService
+    private val notificationService: NotificationService,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     private val dhakaZone = ZoneId.of("Asia/Dhaka")
@@ -285,31 +286,19 @@ class MessService(
 
     @Transactional(readOnly = true)
     fun listJoinRequests(mealId: String, callerEmail: String): List<MealJoinRequestDto> {
-        val caller = userRepository.findByEmail(callerEmail)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-
-        val membership = membershipRepository.findByMessIdAndUserId(mealId, caller.id)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Meal") }
-
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can review join requests")
-        }
+        messAuthService.requireActiveManagerInMess(mealId, callerEmail, "review join requests")
 
         val requests = joinRequestRepository.findAllByMessIdOrderByCreatedAtDesc(mealId)
         return requests.map { mapJoinRequestDto(it) }
     }
 
+    private fun requireActiveManagerInMess(messId: String, callerEmail: String, actionDescription: String): Pair<User, MessMembership> {
+        return messAuthService.requireActiveManagerInMess(messId, callerEmail, actionDescription)
+    }
+
     @Transactional
     fun reviewJoinRequest(mealId: String, requestId: String, review: ReviewJoinRequest, callerEmail: String): MealJoinRequestDto {
-        val caller = userRepository.findByEmail(callerEmail)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-
-        val membership = membershipRepository.findByMessIdAndUserId(mealId, caller.id)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Meal") }
-
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can review join requests")
-        }
+        val (caller, _) = requireActiveManagerInMess(mealId, callerEmail, "review join requests")
 
         val joinReq = joinRequestRepository.findById(requestId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Join request not found with ID: $requestId") }
@@ -425,7 +414,11 @@ class MessService(
     }
 
     @Transactional(readOnly = true)
-    fun getMealDetails(mealId: String): MealDto {
+    fun getMealDetails(mealId: String, callerEmail: String? = null): MealDto {
+        if (callerEmail != null) {
+            messAuthService.requireActiveMemberInMess(mealId, callerEmail)
+        }
+
         val meal = messRepository.findById(mealId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Meal not found") }
 
@@ -447,19 +440,26 @@ class MessService(
     }
 
     @Transactional(readOnly = true)
-    fun getMembers(messId: String): List<Map<String, Any?>> {
+    fun getMembers(messId: String, callerEmail: String? = null): List<Map<String, Any?>> {
+        val callerAuth = callerEmail?.let { messAuthService.requireActiveMemberInMess(messId, it) }
+        val callerUserId = callerAuth?.first?.id
+        val canViewContactPii = callerAuth?.second?.role?.isOwnerOrManager ?: true
+
         val memberships = membershipRepository.findAllByMessId(messId)
+        val usersById = userRepository.findAllById(memberships.map { it.userId }.distinct()).associateBy { it.id }
         return memberships.map { m ->
+            val u = m.user ?: usersById[m.userId]
+            val includeContact = canViewContactPii || m.userId == callerUserId
             mapOf(
                 "id" to m.id,
                 "userId" to m.userId,
-                "fullName" to m.user?.fullName,
-                "email" to m.user?.email,
-                "phone" to m.user?.phone,
-                "studentId" to m.user?.studentId,
-                "department" to m.user?.department,
-                "university" to m.user?.university,
-                "roomNumber" to m.user?.roomNumber,
+                "fullName" to u?.fullName,
+                "email" to if (includeContact) u?.email else null,
+                "phone" to if (includeContact) u?.phone else null,
+                "studentId" to u?.studentId,
+                "department" to u?.department,
+                "university" to u?.university,
+                "roomNumber" to u?.roomNumber,
                 "role" to m.role.name,
                 "canonicalRole" to m.role.canonicalRole.name,
                 "status" to m.status.name,
@@ -469,7 +469,11 @@ class MessService(
     }
 
     @Transactional(readOnly = true)
-    fun getDiningConfig(messId: String): DiningConfigDto {
+    fun getDiningConfig(messId: String, callerEmail: String? = null): DiningConfigDto {
+        if (callerEmail != null) {
+            messAuthService.requireActiveMemberInMess(messId, callerEmail)
+        }
+
         val config = diningConfigRepository.findByMessId(messId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Dining configuration not found") }
 
@@ -549,6 +553,8 @@ class MessService(
 
     @Transactional
     fun updateMemberRole(messId: String, membershipId: String, newRole: UserRole, callerEmail: String): Map<String, Any?> {
+        requireActiveManagerInMess(messId, callerEmail, "update member roles")
+
         val membership = membershipRepository.findById(membershipId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Member record not found") }
 
@@ -584,6 +590,8 @@ class MessService(
 
     @Transactional
     fun updateMemberRoom(messId: String, membershipId: String, newRoomNumber: String?, callerEmail: String): Map<String, Any?> {
+        requireActiveManagerInMess(messId, callerEmail, "update member room numbers")
+
         val membership = membershipRepository.findById(membershipId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Member record not found") }
 
@@ -616,6 +624,8 @@ class MessService(
 
     @Transactional
     fun removeMember(messId: String, membershipId: String, callerEmail: String): Map<String, Any?> {
+        requireActiveManagerInMess(messId, callerEmail, "remove members")
+
         val membership = membershipRepository.findById(membershipId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Member record not found") }
 

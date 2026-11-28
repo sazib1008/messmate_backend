@@ -85,18 +85,27 @@ class MessController(
     }
 
     @GetMapping("/{id}")
-    fun getMealDetails(@PathVariable id: String): ResponseEntity<MealDto> {
-        return ResponseEntity.ok(messService.getMealDetails(id))
+    fun getMealDetails(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<MealDto> {
+        return ResponseEntity.ok(messService.getMealDetails(id, authentication.name))
     }
 
     @GetMapping("/{id}/members")
-    fun getMembers(@PathVariable id: String): ResponseEntity<List<Map<String, Any?>>> {
-        return ResponseEntity.ok(messService.getMembers(id))
+    fun getMembers(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<List<Map<String, Any?>>> {
+        return ResponseEntity.ok(messService.getMembers(id, authentication.name))
     }
 
     @GetMapping("/{id}/config")
-    fun getDiningConfig(@PathVariable id: String): ResponseEntity<DiningConfigDto> {
-        return ResponseEntity.ok(messService.getDiningConfig(id))
+    fun getDiningConfig(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<DiningConfigDto> {
+        return ResponseEntity.ok(messService.getDiningConfig(id, authentication.name))
     }
 
     @PutMapping("/{id}/config")
