@@ -34,14 +34,14 @@ class MessService(
     private val codeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
     private fun generateUniqueMealCode(): String {
-        for (i in 0..20) {
-            val suffix = (1..4).map { codeAlphabet[random.nextInt(codeAlphabet.length)] }.joinToString("")
+        for (i in 0 until 50) {
+            val suffix = (1..8).map { codeAlphabet[random.nextInt(codeAlphabet.length)] }.joinToString("")
             val candidate = "MM$suffix"
             if (!messRepository.existsByCode(candidate)) {
                 return candidate
             }
         }
-        return "MM" + System.currentTimeMillis().toString().takeLast(4)
+        throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to generate unique meal code after 50 attempts")
     }
 
     @Transactional
@@ -171,20 +171,11 @@ class MessService(
         val meal = messRepository.findByCode(cleanCode)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "No Meal found with code: $cleanCode") }
 
-        val activeMembers = membershipRepository.findAllByMessId(meal.id)
-            .filter { it.status == MembershipStatus.ACTIVE }
-
-        val latestCycle = diningCycleRepository.findAllByMessIdOrderByCycleNumberDesc(meal.id).firstOrNull()
-
         return MealCodeVerificationResponse(
             mealId = meal.id,
             name = meal.name,
             code = meal.code,
-            address = meal.address,
-            ownerName = userRepository.findById(meal.createdById).map { it.fullName }.orElse("Meal Owner"),
-            memberCount = activeMembers.size,
-            currentCycleNumber = latestCycle?.cycleNumber ?: 1,
-            currentCycleStatus = latestCycle?.status?.name ?: "ACTIVE"
+            valid = true
         )
     }
 
@@ -377,40 +368,6 @@ class MessService(
         }
 
         return mapJoinRequestDto(updated)
-    }
-
-    @Transactional
-    fun joinMess(userEmail: String, request: JoinMessRequest): MembershipDto {
-        // Direct join fallback (if auto-accept is enabled or legacy direct join)
-        val user = userRepository.findByEmail(userEmail)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }
-
-        if (membershipRepository.existsByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)) {
-            throw ResponseStatusException(
-                HttpStatus.BAD_REQUEST,
-                "A student can belong to only ONE active Meal at a time. You already have an active membership."
-            )
-        }
-
-        val meal = messRepository.findByCode(request.code.trim().uppercase())
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Invalid Meal invite code") }
-
-        val membership = MessMembership(
-            messId = meal.id,
-            userId = user.id,
-            role = UserRole.MEMBER,
-            status = MembershipStatus.ACTIVE
-        )
-        val saved = membershipRepository.save(membership)
-
-        return MembershipDto(
-            id = saved.id,
-            mealId = meal.id,
-            mealName = meal.name,
-            role = saved.role,
-            status = saved.status,
-            joinDate = saved.joinDate
-        )
     }
 
     @Transactional(readOnly = true)

@@ -57,13 +57,14 @@ class AuthService(
 
     @Transactional
     fun register(request: RegisterRequest): AuthResponse {
-        if (userRepository.existsByEmail(request.email)) {
+        val normalizedEmail = request.email.trim().lowercase()
+        if (userRepository.existsByEmail(normalizedEmail)) {
             throw ResponseStatusException(HttpStatus.CONFLICT, "Email already in use")
         }
 
         val hasRoom = !request.roomNumber.isNullOrBlank()
         val user = User(
-            email = request.email.trim().lowercase(),
+            email = normalizedEmail,
             passwordHash = passwordEncoder.encode(request.password) ?: "",
             fullName = request.fullName.trim(),
             phone = request.phone?.trim(),

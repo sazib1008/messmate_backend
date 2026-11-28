@@ -4,13 +4,24 @@ import com.example.messmate_backend.model.enums.JoinRequestStatus
 import com.example.messmate_backend.model.enums.MembershipStatus
 import com.example.messmate_backend.model.enums.UserRole
 import com.fasterxml.jackson.annotation.JsonProperty
+import jakarta.validation.constraints.Email
+import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraints.Size
 import java.math.BigDecimal
 import java.time.LocalDateTime
 
 data class RegisterRequest(
+    @field:NotBlank(message = "Email is required")
+    @field:Email(message = "Invalid email format")
     val email: String,
+
+    @field:NotBlank(message = "Password is required")
+    @field:Size(min = 8, message = "Password must be at least 8 characters long")
     val password: String,
+
+    @field:NotBlank(message = "Full name is required")
     val fullName: String,
+
     val phone: String? = null,
     val studentId: String? = null,
     val department: String? = null,
@@ -123,11 +134,7 @@ data class MealCodeVerificationResponse(
     val mealId: String,
     val name: String,
     val code: String,
-    val address: String?,
-    val ownerName: String,
-    val memberCount: Int,
-    val currentCycleNumber: Int,
-    val currentCycleStatus: String
+    val valid: Boolean = true
 )
 
 data class SubmitJoinRequest(
@@ -139,8 +146,6 @@ data class SubmitJoinRequest(
 data class UpdateMemberRoomRequest(
     val roomNumber: String?
 )
-
-typealias JoinMessRequest = SubmitJoinRequest
 
 data class MealJoinRequestDto(
     val id: String,

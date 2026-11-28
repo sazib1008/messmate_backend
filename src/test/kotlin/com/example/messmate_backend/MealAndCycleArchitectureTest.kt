@@ -109,8 +109,8 @@ class MealAndCycleArchitectureTest {
         val ownerEmail = "owner_${UUID.randomUUID().toString().take(6)}@univ.edu"
         val applicantEmail = "applicant_${UUID.randomUUID().toString().take(6)}@univ.edu"
 
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Owner Student", roomNumber = "101"))
-        authService.register(RegisterRequest(email = applicantEmail, password = "pass", fullName = "Applicant Student", roomNumber = "102"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Owner Student", roomNumber = "101"))
+        authService.register(RegisterRequest(email = applicantEmail, password = "Password123!", fullName = "Applicant Student", roomNumber = "102"))
 
         // 1. Owner creates a Meal
         val meal = messService.createMess(
@@ -126,7 +126,7 @@ class MealAndCycleArchitectureTest {
         )
         assertNotNull(meal.id)
         assertTrue(meal.code.startsWith("MM"), "Meal code must start with MM (human friendly): ${meal.code}")
-        assertEquals(6, meal.code.length, "Meal code should be 6 characters (e.g. MM7K42)")
+        assertEquals(10, meal.code.length, "Meal code should be 10 characters ('MM' + 8 random chars)")
 
         // Verify Owner membership
         val owner = userRepository.findByEmail(ownerEmail).orElseThrow()
@@ -142,9 +142,8 @@ class MealAndCycleArchitectureTest {
         // 2. Applicant verifies Meal Code
         val verifyRes = messService.verifyMealCode(meal.code)
         assertEquals(meal.name, verifyRes.name)
-        assertEquals("Owner Student", verifyRes.ownerName)
-        assertEquals(1, verifyRes.memberCount)
-        assertEquals(1, verifyRes.currentCycleNumber)
+        assertEquals(meal.code, verifyRes.code)
+        assertTrue(verifyRes.valid)
 
         // 3. Applicant submits Join Request
         val joinReq = messService.submitJoinRequest(
@@ -188,7 +187,7 @@ class MealAndCycleArchitectureTest {
     @Transactional
     fun testCyclePauseDayAndActiveDiningDaysCalculation() {
         val ownerEmail = "owner_cycle_${UUID.randomUUID().toString().take(6)}@univ.edu"
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Cycle Owner", roomNumber = "301"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Cycle Owner", roomNumber = "301"))
 
         val meal = messService.createMess(
             ownerEmail,
@@ -220,14 +219,15 @@ class MealAndCycleArchitectureTest {
         val ownerEmail = "owner_fin_${UUID.randomUUID().toString().take(6)}@univ.edu"
         val memberEmail = "member_fin_${UUID.randomUUID().toString().take(6)}@univ.edu"
 
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Finalization Owner", roomNumber = "501"))
-        authService.register(RegisterRequest(email = memberEmail, password = "pass", fullName = "Finalization Member", roomNumber = "502"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Finalization Owner", roomNumber = "501"))
+        authService.register(RegisterRequest(email = memberEmail, password = "Password123!", fullName = "Finalization Member", roomNumber = "502"))
 
         // Create Meal
         val meal = messService.createMess(ownerEmail, CreateMealRequest(name = "Karnafuli Dining Group"))
 
-        // Direct join member
-        messService.joinMess(memberEmail, JoinMessRequest(code = meal.code))
+        // Member joins via request + manager review
+        val joinReq = messService.submitJoinRequest(memberEmail, SubmitJoinRequest(code = meal.code))
+        messService.reviewJoinRequest(meal.id, joinReq.id, ReviewJoinRequest(approved = true), ownerEmail)
 
         // Both are active members
         val owner = userRepository.findByEmail(ownerEmail).orElseThrow()

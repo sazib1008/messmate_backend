@@ -76,14 +76,6 @@ class MessController(
         return ResponseEntity.ok(messService.reviewJoinRequest(id, requestId, review, authentication.name))
     }
 
-    @PostMapping("/join")
-    fun joinMess(
-        @AuthenticationPrincipal userDetails: UserDetails,
-        @RequestBody request: JoinMessRequest
-    ): ResponseEntity<MembershipDto> {
-        return ResponseEntity.ok(messService.joinMess(userDetails.username, request))
-    }
-
     @GetMapping("/{id}")
     fun getMealDetails(
         @PathVariable id: String,
