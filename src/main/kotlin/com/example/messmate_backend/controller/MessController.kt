@@ -151,10 +151,56 @@ class MessController(
     fun removeMember(
         @PathVariable id: String,
         @PathVariable membershipId: String,
+        @RequestParam(required = false) reason: String? = null,
         authentication: Authentication
     ): ResponseEntity<Map<String, Any?>> {
         return ResponseEntity.ok(
-            messService.removeMember(id, membershipId, authentication.name)
+            messService.removeMember(id, membershipId, authentication.name, reason)
+        )
+    }
+
+    @PostMapping("/{id}/leave")
+    fun leaveMess(
+        @PathVariable id: String,
+        @RequestParam(required = false) reason: String? = null,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.leaveMess(id, authentication.name, reason)
+        )
+    }
+
+    @PostMapping("/{id}/nominate-manager/{membershipId}")
+    fun nominateSecondManager(
+        @PathVariable id: String,
+        @PathVariable membershipId: String,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.nominateSecondManager(id, membershipId, authentication.name)
+        )
+    }
+
+    data class UpdateStartDateRequest(val startDate: java.time.LocalDate)
+
+    @PutMapping("/{id}/start-date")
+    fun updateStartDate(
+        @PathVariable id: String,
+        @RequestBody request: UpdateStartDateRequest,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.updateStartDate(id, request.startDate, authentication.name)
+        )
+    }
+
+    @DeleteMapping("/{id}")
+    fun cancelSetupMess(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.cancelSetupMess(id, authentication.name)
         )
     }
 }

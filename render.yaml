@@ -10,7 +10,7 @@ services:
       - key: PORT
         value: 10000
       - key: JPA_DDL_AUTO
-        value: update
+        value: validate
       - key: SHOW_SQL
         value: false
       - key: JWT_SECRET

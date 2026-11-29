@@ -72,7 +72,9 @@ data class CreateExpenseRequest(
     val receiptUrl: String? = null,
     val notes: String? = null,
     val targetMemberId: String? = null,
-    val participantIds: List<String>? = emptyList()
+    val participantIds: List<String>? = emptyList(),
+    val correctsExpenseId: String? = null,
+    val reason: String? = null
 )
 
 data class ExpenseDto(
@@ -86,7 +88,13 @@ data class ExpenseDto(
     val notes: String?,
     val targetMemberId: String? = null,
     val targetMemberName: String? = null,
-    val participantIds: List<String> = emptyList()
+    val participantIds: List<String> = emptyList(),
+    val correctsExpenseId: String? = null,
+    val correctedExpenseTitle: String? = null,
+    @get:JsonProperty("isCorrection")
+    @param:JsonProperty("isCorrection")
+    val isCorrection: Boolean = false,
+    val reason: String? = null
 )
 
 data class SessionConfigDto(

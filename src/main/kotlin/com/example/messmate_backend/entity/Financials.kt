@@ -67,6 +67,13 @@ data class Expense(
     @Column(name = "\"participantIds\"")
     var participantIdsStr: String? = null,
 
+    @Column(name = "\"correctsExpenseId\"")
+    var correctsExpenseId: String? = null,
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "\"correctsExpenseId\"", insertable = false, updatable = false)
+    var correctedExpense: Expense? = null,
+
     @Column(name = "\"createdAt\"", nullable = false)
     var createdAt: LocalDateTime = LocalDateTime.now(),
 

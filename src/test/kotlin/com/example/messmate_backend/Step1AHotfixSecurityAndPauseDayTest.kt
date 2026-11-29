@@ -125,13 +125,15 @@ class Step1AHotfixSecurityAndPauseDayTest {
         authService.register(RegisterRequest(email = formerMgrEmail, password = "Password123!", fullName = "Former Mgr", roomNumber = "103"))
         authService.register(RegisterRequest(email = applicantEmail, password = "Password123!", fullName = "Applicant", roomNumber = "104"))
 
-        // Add formerMgr as MANAGER, then remove them (status = LEFT)
+        // Simulate formerMgr as MANAGER who left (status = LEFT)
         val joinMgr = messService.submitJoinRequest(formerMgrEmail, SubmitJoinRequest(code = messA.code))
         messService.reviewJoinRequest(messA.id, joinMgr.id, ReviewJoinRequest(approved = true), ownerAEmail)
         val formerMgrUser = userRepository.findByEmail(formerMgrEmail).orElseThrow()
         val formerMgrMem = membershipRepository.findByMessIdAndUserId(messA.id, formerMgrUser.id).orElseThrow()
-        messService.updateMemberRole(messA.id, formerMgrMem.id, UserRole.MANAGER, ownerAEmail)
-        messService.removeMember(messA.id, formerMgrMem.id, ownerAEmail)
+        formerMgrMem.role = UserRole.MANAGER
+        formerMgrMem.status = MembershipStatus.LEFT
+        formerMgrMem.leaveDate = LocalDateTime.now(dhakaZone)
+        membershipRepository.save(formerMgrMem)
 
         val studentA = userRepository.findByEmail(studentAEmail).orElseThrow()
         val membershipA = membershipRepository.findByMessIdAndUserId(messA.id, studentA.id).orElseThrow()
@@ -177,9 +179,6 @@ class Step1AHotfixSecurityAndPauseDayTest {
         }.statusCode)
         assertEquals(HttpStatus.FORBIDDEN, assertThrows<ResponseStatusException> {
             depositService.reviewDeposit(depositA.id, formerMgrEmail, ReviewDepositRequest(approved = true))
-        }.statusCode)
-        assertEquals(HttpStatus.FORBIDDEN, assertThrows<ResponseStatusException> {
-            depositService.updateDeposit(depositA.id, formerMgrEmail, UpdateDepositRequest(notes = "Tamper"))
         }.statusCode)
     }
 

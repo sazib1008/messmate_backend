@@ -36,36 +36,6 @@ class ExpenseController(
     ): ResponseEntity<List<ExpenseDto>> {
         return ResponseEntity.ok(expenseService.listExpenses(messId, userDetails.username))
     }
-
-    @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun updateExpense(
-        @PathVariable id: String,
-        @AuthenticationPrincipal userDetails: UserDetails,
-        @RequestBody request: CreateExpenseRequest
-    ): ResponseEntity<ExpenseDto> {
-        return ResponseEntity.ok(expenseService.updateExpense(id, userDetails.username, request))
-    }
-
-    @PatchMapping("/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun patchExpense(
-        @PathVariable id: String,
-        @AuthenticationPrincipal userDetails: UserDetails,
-        @RequestBody request: CreateExpenseRequest
-    ): ResponseEntity<ExpenseDto> {
-        return ResponseEntity.ok(expenseService.updateExpense(id, userDetails.username, request))
-    }
-
-    @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun deleteExpense(
-        @PathVariable id: String,
-        @AuthenticationPrincipal userDetails: UserDetails
-    ): ResponseEntity<Map<String, String>> {
-        expenseService.deleteExpense(id, userDetails.username)
-        return ResponseEntity.ok(mapOf("message" to "Expense deleted successfully"))
-    }
 }
 
 @RestController

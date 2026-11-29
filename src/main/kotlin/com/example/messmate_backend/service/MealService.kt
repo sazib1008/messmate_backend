@@ -9,6 +9,7 @@ import com.example.messmate_backend.model.enums.CycleStatus
 import com.example.messmate_backend.model.enums.MealSession
 import com.example.messmate_backend.model.enums.MealStatus
 import com.example.messmate_backend.model.enums.MembershipStatus
+import com.example.messmate_backend.model.enums.MessPhase
 import com.example.messmate_backend.model.enums.UserRole
 import com.example.messmate_backend.repository.*
 import org.slf4j.LoggerFactory
@@ -44,7 +45,8 @@ class MealService(
     private val cycleConfigRepository: CycleConfigurationRepository,
     private val cyclePausedDayRepository: CyclePausedDayRepository,
     private val userRepository: UserRepository,
-    private val effectiveMealService: EffectiveMealService
+    private val effectiveMealService: EffectiveMealService,
+    private val messPhaseService: MessPhaseService
 ) {
 
     private val logger = LoggerFactory.getLogger(MealService::class.java)
@@ -85,6 +87,11 @@ class MealService(
                 HttpStatus.BAD_REQUEST,
                 "Members cannot select dates. Meal toggles apply immediately (before cutoff) or from tomorrow (after cutoff)."
             )
+        }
+
+        val phaseInfo = messPhaseService.getPhaseInfo(messId)
+        if (phaseInfo.phase == MessPhase.PASSIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Meals are closed when mess is in PASSIVE phase.")
         }
 
         val cycle = diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.ACTIVE)
@@ -133,7 +140,12 @@ class MealService(
 
         val cutoff = parseCutoffTime(cutoffTimeStr)
         val now = LocalTime.now(dhakaZone)
-        val isCutoffPassed = !now.isBefore(cutoff)
+        val isCutoffPassed = if (phaseInfo.phase == MessPhase.SETUP) false else !now.isBefore(cutoff)
+        val effectiveBaseDate = if (phaseInfo.phase == MessPhase.SETUP) phaseInfo.startDate else today
+
+        if (membership.leaveDate != null && effectiveBaseDate.isAfter(membership.leaveDate!!.toLocalDate())) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot toggle meals after your leave date.")
+        }
 
         // Load all existing manual rows in this cycle for this user
         val manualRowsInCycle = dailyMealStatusRepository.findAllByUserIdAndCycleIdOrderByDateAsc(user.id, cycle.id)
@@ -157,15 +169,15 @@ class MealService(
         val currentStateToday: MealStatus
 
         if (!isCutoffPassed) {
-            // Before cutoff -> applies immediately from today
-            effectiveFrom = today
+            // Before cutoff (or SETUP phase) -> applies from effectiveBaseDate (startDate in SETUP, today in ACTIVE)
+            effectiveFrom = effectiveBaseDate
             currentStateToday = request.status
             pendingState = null
 
             // Delete any later manual rows in the cycle for this session to keep one clean timeline
-            dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(user.id, cycle.id, session, today)
+            dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(user.id, cycle.id, session, effectiveBaseDate)
 
-            val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, today, session)
+            val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, effectiveBaseDate, session)
             statusRecord = if (existing.isPresent) {
                 val curr = existing.get()
                 curr.status = request.status
@@ -178,7 +190,7 @@ class MealService(
                         cycleId = cycle.id,
                         messId = messId,
                         userId = user.id,
-                        date = today,
+                        date = effectiveBaseDate,
                         session = session,
                         status = request.status,
                         unitValue = unitVal,
@@ -202,7 +214,7 @@ class MealService(
                         cycleId = cycle.id,
                         messId = messId,
                         userId = user.id,
-                        date = today,
+                        date = effectiveBaseDate,
                         session = session,
                         status = currentStateToday,
                         unitValue = unitVal,
@@ -265,10 +277,19 @@ class MealService(
         val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "No active Meal membership found") }
 
+        if (membership.role == UserRole.CHEF) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Chefs cannot book guest meals")
+        }
+
         val messId = membership.messId
         val mealDate = request.date
         val session = request.session
-        val today = LocalDate.now(dhakaZone)
+        val today = messPhaseService.todayDhaka()
+
+        val phase = messPhaseService.getPhase(messId)
+        if (phase == MessPhase.PASSIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Guest meals are closed when mess is in PASSIVE phase.")
+        }
 
         if (mealDate.isBefore(today)) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot book guest meal for past dates")
@@ -356,7 +377,10 @@ class MealService(
         val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE).orElse(null)
             ?: return emptyList()
 
-        val activeCycle = diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.ACTIVE).orElse(null)
+        val activeCycle = diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.ACTIVE)
+            .orElseGet {
+                diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.EXPIRING).orElse(null)
+            }
             ?: return emptyList()
 
         return guestMealRepository.findAllByCycleIdAndHostUserId(activeCycle.id, user.id).map {

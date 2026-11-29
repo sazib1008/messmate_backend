@@ -20,8 +20,7 @@ import java.time.ZoneId
 class ManagerAndChefControllers(
     private val depositService: DepositService,
     private val chefService: ChefService,
-    private val mealExportService: MealExportService,
-    private val governanceService: GovernanceService
+    private val mealExportService: MealExportService
 ) {
 
     // ========================== DEPOSIT ENDPOINTS ==========================
@@ -96,41 +95,6 @@ class ManagerAndChefControllers(
         return ResponseEntity.ok(depositService.getDepositById(id, callerUserId))
     }
 
-    @PutMapping("/deposits/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun updateDeposit(
-        @PathVariable id: String,
-        @Valid @RequestBody req: UpdateDepositRequest,
-        authentication: Authentication
-    ): ResponseEntity<DepositResponse> {
-        val managerUserId = authentication.name
-        val response = depositService.updateDeposit(id, managerUserId, req)
-        return ResponseEntity.ok(response)
-    }
-
-    @PatchMapping("/deposits/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun patchDeposit(
-        @PathVariable id: String,
-        @Valid @RequestBody req: UpdateDepositRequest,
-        authentication: Authentication
-    ): ResponseEntity<DepositResponse> {
-        val managerUserId = authentication.name
-        val response = depositService.updateDeposit(id, managerUserId, req)
-        return ResponseEntity.ok(response)
-    }
-
-    @DeleteMapping("/deposits/{id}")
-    @PreAuthorize("hasAnyRole('OWNER', 'PRIMARY_MANAGER', 'MANAGER')")
-    fun deleteDeposit(
-        @PathVariable id: String,
-        authentication: Authentication
-    ): ResponseEntity<Map<String, String>> {
-        val managerUserId = authentication.name
-        depositService.deleteDeposit(id, managerUserId)
-        return ResponseEntity.ok(mapOf("message" to "Deposit deleted successfully"))
-    }
-
     // ========================== CHEF HEADCOUNT ENDPOINTS ==========================
 
     @GetMapping("/chef/headcount")
@@ -165,54 +129,5 @@ class ManagerAndChefControllers(
             val jsonData = mealExportService.getExportRows(messId, startDate, endDate, authentication.name)
             ResponseEntity.ok(jsonData)
         }
-    }
-
-    // ========================== GOVERNANCE / MANAGER TRANSFER ==========================
-
-    @PostMapping("/governance/transfer-manager/initiate")
-    fun initiateTransferVote(
-        @Valid @RequestBody req: InitiateTransferVoteRequest,
-        authentication: Authentication
-    ): ResponseEntity<TransferVoteResponse> {
-        val callerUserId = authentication.name
-        val response = governanceService.initiateTransferVote(callerUserId, req)
-        return ResponseEntity.status(HttpStatus.CREATED).body(response)
-    }
-
-    @PostMapping("/governance/transfer-manager/{id}/vote")
-    fun castVote(
-        @PathVariable id: String,
-        @Valid @RequestBody req: CastVoteRequest,
-        authentication: Authentication
-    ): ResponseEntity<TransferVoteResponse> {
-        val voterUserId = authentication.name
-        val response = governanceService.castVote(id, voterUserId, req)
-        return ResponseEntity.ok(response)
-    }
-
-    @GetMapping("/governance/transfer-manager/{id}")
-    fun getVoteStatus(
-        @PathVariable id: String
-    ): ResponseEntity<TransferVoteResponse> {
-        val response = governanceService.getVoteStatus(id)
-        return ResponseEntity.ok(response)
-    }
-
-    @GetMapping("/governance/transfer-manager/active")
-    fun getActiveVote(
-        @RequestParam messId: String
-    ): ResponseEntity<TransferVoteResponse> {
-        val response = governanceService.getActiveVote(messId)
-        return if (response != null) ResponseEntity.ok(response) else ResponseEntity.notFound().build()
-    }
-
-    @PostMapping("/governance/transfer-manager/{id}/execute")
-    fun executeTransferVote(
-        @PathVariable id: String,
-        authentication: Authentication
-    ): ResponseEntity<TransferVoteResponse> {
-        val executorUserId = authentication.name
-        val response = governanceService.executeTransferVote(id, executorUserId)
-        return ResponseEntity.ok(response)
     }
 }

@@ -100,15 +100,12 @@ class RateLimitingFilter(
     }
 
     private fun extractClientIp(request: HttpServletRequest): String {
-        val cfConnectingIp = request.getHeader("CF-Connecting-IP")?.trim()
-        if (!cfConnectingIp.isNullOrBlank()) {
-            return cfConnectingIp
-        }
         val xForwardedFor = request.getHeader("X-Forwarded-For")
         if (!xForwardedFor.isNullOrBlank()) {
-            val firstIp = xForwardedFor.split(",").firstOrNull()?.trim()
-            if (!firstIp.isNullOrBlank()) {
-                return firstIp
+            // Use the right-most IP appended by the trusted reverse proxy (cannot be spoofed by client-supplied left-most entries)
+            val proxyAppendedIp = xForwardedFor.split(",").lastOrNull()?.trim()
+            if (!proxyAppendedIp.isNullOrBlank()) {
+                return proxyAppendedIp
             }
         }
         return request.remoteAddr ?: "unknown"

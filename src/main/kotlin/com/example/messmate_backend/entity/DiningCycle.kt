@@ -130,12 +130,6 @@ data class DailyMealStatus(
     @Column(name = "\"isAutoCarried\"", nullable = false)
     var isAutoCarried: Boolean = false,
 
-    @Column(name = "\"overriddenById\"")
-    var overriddenById: String? = null,
-
-    @Column(name = "\"overriddenAt\"")
-    var overriddenAt: LocalDateTime? = null,
-
     @Column(name = "\"createdAt\"", nullable = false)
     var createdAt: LocalDateTime = LocalDateTime.now(),
 

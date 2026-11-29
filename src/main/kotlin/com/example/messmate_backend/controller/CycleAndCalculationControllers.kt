@@ -55,8 +55,7 @@ class CycleController(
 }
 
 data class FinalizeCycleRequest(
-    val messId: String,
-    val confirmForfeitSurplus: Boolean = false
+    val messId: String
 )
 
 @RestController
@@ -83,7 +82,6 @@ class CalculationController(
             calculationService.calculateAndSave(
                 request.messId,
                 isFinal = true,
-                confirmForfeitSurplus = request.confirmForfeitSurplus,
                 callerEmail = authentication.name
             )
         )

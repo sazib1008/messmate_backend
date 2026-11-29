@@ -139,9 +139,11 @@ class Step1BReadAuthorizationAndPrivacyTest {
             )
         )
 
-        // Promote to MANAGER then remove (so status = LEFT while role = MANAGER)
-        messService.updateMemberRole(messA.id, membershipA.id, UserRole.MANAGER, ownerAEmail)
-        messService.removeMember(messA.id, membershipA.id, ownerAEmail)
+        // Simulate former manager who left (status = LEFT while role = MANAGER)
+        membershipA.role = UserRole.MANAGER
+        membershipA.status = MembershipStatus.LEFT
+        membershipA.leaveDate = LocalDateTime.now(dhakaZone)
+        membershipRepository.save(membershipA)
 
         val today = LocalDate.now(dhakaZone)
 

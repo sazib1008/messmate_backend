@@ -27,7 +27,9 @@ data class ActiveCycleDto(
     val isExpiringSoon: Boolean,
     val isCompleted: Boolean,
     val pausedDays: List<PausedDayDto>,
-    val config: CycleConfigurationDto?
+    val config: CycleConfigurationDto?,
+    val messPhase: MessPhase = MessPhase.ACTIVE,
+    val passiveStartDate: LocalDate = scheduledEndDate.plusDays(1)
 )
 
 data class PausedDayDto(
@@ -73,7 +75,8 @@ class CycleCalculationService(
     private val diningConfigRepository: DiningConfigurationRepository,
     private val notificationService: NotificationService,
     private val effectiveMealService: EffectiveMealService,
-    private val messAuthService: MessAuthorizationService
+    private val messAuthService: MessAuthorizationService,
+    private val messPhaseService: MessPhaseService
 ) {
 
     private val dhakaZone = ZoneId.of("Asia/Dhaka")
@@ -84,7 +87,7 @@ class CycleCalculationService(
             messAuthService.requireActiveMemberInMess(messId, callerEmail)
         }
 
-        val today = LocalDate.now(dhakaZone)
+        val today = messPhaseService.todayDhaka()
 
         // Find current active or expiring cycle
         var cycle = diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.ACTIVE)
@@ -144,6 +147,7 @@ class CycleCalculationService(
         val configEntity = cycleConfigRepository.findByCycleId(cycle.id).orElse(null)
         val configDto = configEntity?.let { mapCycleConfigDto(it) }
 
+        val messPhase = MessPhaseService.computeMessPhase(today, cycle.startDate, cycle.scheduledEndDate)
         return ActiveCycleDto(
             id = cycle.id,
             messId = cycle.messId,
@@ -164,7 +168,9 @@ class CycleCalculationService(
                     reason = it.reason
                 )
             },
-            config = configDto
+            config = configDto,
+            messPhase = messPhase,
+            passiveStartDate = cycle.scheduledEndDate.plusDays(1)
         )
     }
 
@@ -186,7 +192,11 @@ class CycleCalculationService(
                     .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "No active cycle found") }
             }
 
-        val today = LocalDate.now(dhakaZone)
+        if (messPhaseService.getPhase(request.messId) != MessPhase.ACTIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Holidays can only be declared while the mess is ACTIVE.")
+        }
+
+        val today = messPhaseService.todayDhaka()
         if (!request.pausedDate.isAfter(today)) {
             throw ResponseStatusException(
                 HttpStatus.BAD_REQUEST,
@@ -234,7 +244,6 @@ class CycleCalculationService(
     fun calculateAndSave(
         messId: String,
         isFinal: Boolean = false,
-        confirmForfeitSurplus: Boolean = false,
         callerEmail: String? = null
     ): CycleCalculationResult {
         if (callerEmail != null) {
@@ -275,35 +284,48 @@ class CycleCalculationService(
         val expenses = expenseRepository.findAllByCycleIdOrderByExpenseDateDesc(cycle.id)
         val totalExpenses = expenses.fold(BigDecimal.ZERO) { acc, exp -> acc.add(exp.amount) }
 
-        val today = LocalDate.now(dhakaZone)
+        val today = messPhaseService.todayDhaka()
 
-        // 3. Gather member data & calculate counted units based on unified EffectiveMealService rules
-        val memberInputs = memberships.map { m ->
-            val userId = m.userId
-            val userMeals = dailyMealStatusRepository.findAllByUserIdAndCycleId(userId, cycle.id)
+        // 3. Batch-load cycle meal logs, guest meals, approved deposits, and users (avoids N+1 queries)
+        val distinctUserIds = memberships.map { it.userId }.distinct()
+        val usersById = if (distinctUserIds.isEmpty()) emptyMap() else userRepository.findAllById(distinctUserIds).associateBy { it.id }
+        val dailyMealsByUser = dailyMealStatusRepository.findAllByCycleId(cycle.id).groupBy { it.userId }
+        val guestMealsByUser = guestMealRepository.findAllByCycleId(cycle.id).groupBy { it.hostUserId }
+        val approvedDepositsByUser = depositRepository.findAllByCycleId(cycle.id)
+            .filter { it.status == DepositStatus.APPROVED }
+            .groupBy { it.userId }
 
-            val memberUnits = effectiveMealService.calculateMemberCycleMealUnits(
-                member = m,
-                cycle = cycle,
-                cycleConfig = cycleConfig,
-                diningConfig = diningConfig,
-                pausedDays = pausedDays,
-                manualRowsInCycle = userMeals,
-                asOfDate = today
-            )
+        // Group by userId so returning members who rejoined are counted once in N while summing units across periods
+        val memberInputs = memberships.groupBy { it.userId }.map { (userId, periods) ->
+            val userMeals = dailyMealsByUser[userId].orEmpty()
+            val earliestJoin = periods.minOf { it.joinDate.toLocalDate() }
+            val effectiveLeave = if (periods.any { it.leaveDate == null }) null else periods.mapNotNull { it.leaveDate?.toLocalDate() }.maxOrNull()
 
-            val guestMeals = guestMealRepository.findAllByCycleIdAndHostUserId(cycle.id, userId)
+            val memberUnits = periods.fold(BigDecimal.ZERO) { acc, m ->
+                acc.add(
+                    effectiveMealService.calculateMemberCycleMealUnits(
+                        member = m,
+                        cycle = cycle,
+                        cycleConfig = cycleConfig,
+                        diningConfig = diningConfig,
+                        pausedDays = pausedDays,
+                        manualRowsInCycle = userMeals,
+                        asOfDate = today
+                    )
+                )
+            }
+
+            val guestMeals = guestMealsByUser[userId].orEmpty()
             val guestUnits = guestMeals.fold(BigDecimal.ZERO) { acc, gm -> acc.add(gm.mealUnits) }
 
-            val deposits = depositRepository.findAllByCycleIdAndUserId(cycle.id, userId)
-                .filter { it.status == DepositStatus.APPROVED }
+            val deposits = approvedDepositsByUser[userId].orEmpty()
             val totalDeposits = deposits.fold(BigDecimal.ZERO) { acc, dep -> acc.add(dep.amount) }
 
             MemberMealInput(
                 userId = userId,
-                fullName = m.user?.fullName ?: "Student",
-                joinDate = m.joinDate.toLocalDate(),
-                leaveDate = m.leaveDate?.toLocalDate(),
+                fullName = usersById[userId]?.fullName ?: "Student",
+                joinDate = earliestJoin,
+                leaveDate = effectiveLeave,
                 memberMealUnits = memberUnits,
                 guestMealUnits = guestUnits,
                 totalDeposits = totalDeposits
@@ -347,12 +369,12 @@ class CycleCalculationService(
         calculationRecord.isFinal = isFinal
         mealCalculationRepository.save(calculationRecord)
 
-        // 6. Persist StudentCycleSummary records
-        result.memberSummaries.forEach { summary ->
-            val existingSummary = studentCycleSummaryRepository.findByCycleIdAndUserId(cycle.id, summary.userId)
-            val summaryRecord = existingSummary.orElseGet {
-                StudentCycleSummary(cycleId = cycle.id, userId = summary.userId)
-            }
+        // 6. Batch persist StudentCycleSummary records
+        val existingSummariesByUser = studentCycleSummaryRepository.findAllByCycleId(cycle.id).associateBy { it.userId }
+        val nowTs = LocalDateTime.now()
+        val summariesToSave = result.memberSummaries.map { summary ->
+            val summaryRecord = existingSummariesByUser[summary.userId]
+                ?: StudentCycleSummary(cycleId = cycle.id, userId = summary.userId)
             summaryRecord.activeDays = summary.activeDays
             summaryRecord.isProrated = summary.isProrated
             summaryRecord.proratedJoinDate = summary.proratedJoinDate
@@ -367,73 +389,84 @@ class CycleCalculationService(
             summaryRecord.totalDeposits = summary.totalDeposits
             summaryRecord.netBalance = summary.netBalance
             summaryRecord.hasNegativeBalance = summary.hasNegativeBalance
-            summaryRecord.updatedAt = LocalDateTime.now()
-            studentCycleSummaryRepository.save(summaryRecord)
+            summaryRecord.updatedAt = nowTs
+            summaryRecord
         }
+        studentCycleSummaryRepository.saveAll(summariesToSave)
 
-        // 7. Update guest meals rate
-        for (m in memberships) {
-            val guestMeals = guestMealRepository.findAllByCycleIdAndHostUserId(cycle.id, m.userId)
-            for (gm in guestMeals) {
+        // 7. Batch update guest meals rate
+        val memberUserIdSet = distinctUserIds.toSet()
+        val guestMealsToUpdate = guestMealsByUser
+            .filterKeys { it in memberUserIdSet }
+            .values
+            .flatten()
+            .onEach { gm ->
                 if (isFinal) {
                     gm.finalRate = result.mealRate
-                    gm.totalCost = gm.mealUnits.multiply(result.mealRate)
                 } else {
                     gm.provisionalRate = result.mealRate
-                    gm.totalCost = gm.mealUnits.multiply(result.mealRate)
                 }
-                guestMealRepository.save(gm)
+                gm.totalCost = gm.mealUnits.multiply(result.mealRate)
             }
+        if (guestMealsToUpdate.isNotEmpty()) {
+            guestMealRepository.saveAll(guestMealsToUpdate)
         }
 
         // 8. If finalizing: close cycle, write immutable balance ledger entries and post-cycle settlement entries
         if (isFinal) {
             cycle.status = CycleStatus.COMPLETED
-            cycle.actualEndDate = LocalDate.now(dhakaZone)
+            cycle.actualEndDate = today
             diningCycleRepository.save(cycle)
 
+            val ledgersToSave = mutableListOf<BalanceLedger>()
             result.memberSummaries.forEach { summary ->
                 // Final settlement meal charge
-                val ledger = BalanceLedger(
-                    messId = messId,
-                    userId = summary.userId,
-                    cycleId = cycle.id,
-                    entryType = LedgerEntryType.MEAL_CHARGE,
-                    amount = -(summary.totalCost),
-                    balanceAfter = summary.netBalance,
-                    referenceId = calculationRecord.id,
-                    description = "Cycle #${cycle.cycleNumber} Final Settlement (${summary.totalMemberUnits + summary.totalGuestUnits} units @ ${result.mealRate} BDT)"
+                ledgersToSave.add(
+                    BalanceLedger(
+                        messId = messId,
+                        userId = summary.userId,
+                        cycleId = cycle.id,
+                        entryType = LedgerEntryType.MEAL_CHARGE,
+                        amount = -(summary.totalCost),
+                        balanceAfter = summary.netBalance,
+                        referenceId = calculationRecord.id,
+                        description = "Cycle #${cycle.cycleNumber} Final Settlement (${summary.totalMemberUnits + summary.totalGuestUnits} units @ ${result.mealRate} BDT)"
+                    )
                 )
-                balanceLedgerRepository.save(ledger)
 
                 // Post-cycle settlement entries (no balance carry-forward; handled offline)
                 if (summary.netBalance > BigDecimal.ZERO) {
-                    val refundEntry = BalanceLedger(
-                        messId = messId,
-                        userId = summary.userId,
-                        cycleId = cycle.id,
-                        entryType = LedgerEntryType.REFUND_DUE,
-                        amount = summary.netBalance,
-                        balanceAfter = summary.netBalance,
-                        status = "PENDING",
-                        referenceId = "REFUND-C${cycle.cycleNumber}",
-                        description = "Cycle #${cycle.cycleNumber} surplus refund due: ৳${summary.netBalance}"
+                    ledgersToSave.add(
+                        BalanceLedger(
+                            messId = messId,
+                            userId = summary.userId,
+                            cycleId = cycle.id,
+                            entryType = LedgerEntryType.REFUND_DUE,
+                            amount = summary.netBalance,
+                            balanceAfter = summary.netBalance,
+                            status = "PENDING",
+                            referenceId = "REFUND-C${cycle.cycleNumber}",
+                            description = "Cycle #${cycle.cycleNumber} surplus refund due: ৳${summary.netBalance}"
+                        )
                     )
-                    balanceLedgerRepository.save(refundEntry)
                 } else if (summary.netBalance < BigDecimal.ZERO) {
-                    val duesEntry = BalanceLedger(
-                        messId = messId,
-                        userId = summary.userId,
-                        cycleId = cycle.id,
-                        entryType = LedgerEntryType.DUES,
-                        amount = summary.netBalance.abs(),
-                        balanceAfter = summary.netBalance,
-                        status = "PENDING",
-                        referenceId = "DUES-C${cycle.cycleNumber}",
-                        description = "Cycle #${cycle.cycleNumber} outstanding dues: ৳${summary.netBalance.abs()}"
+                    ledgersToSave.add(
+                        BalanceLedger(
+                            messId = messId,
+                            userId = summary.userId,
+                            cycleId = cycle.id,
+                            entryType = LedgerEntryType.DUES,
+                            amount = summary.netBalance.abs(),
+                            balanceAfter = summary.netBalance,
+                            status = "PENDING",
+                            referenceId = "DUES-C${cycle.cycleNumber}",
+                            description = "Cycle #${cycle.cycleNumber} outstanding dues: ৳${summary.netBalance.abs()}"
+                        )
                     )
-                    balanceLedgerRepository.save(duesEntry)
                 }
+            }
+            if (ledgersToSave.isNotEmpty()) {
+                balanceLedgerRepository.saveAll(ledgersToSave)
             }
 
             try {
@@ -489,7 +522,7 @@ class CycleCalculationService(
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Target active days must be between 1 and 365 days")
         }
 
-        val today = LocalDate.now(dhakaZone)
+        val today = messPhaseService.todayDhaka()
         val targetDays = request.targetActiveDays
 
         val newCycle = DiningCycle(
@@ -554,8 +587,9 @@ class CycleCalculationService(
         }
 
         val cycles = diningCycleRepository.findAllByMessIdOrderByCycleNumberDesc(messId)
+        val calculationsByCycleId = mealCalculationRepository.findAllByMessId(messId).associateBy { it.cycleId }
         return cycles.map { cycle ->
-            val calc = mealCalculationRepository.findByCycleId(cycle.id).orElse(null)
+            val calc = calculationsByCycleId[cycle.id]
             PastCycleSummaryDto(
                 id = cycle.id,
                 cycleNumber = cycle.cycleNumber,
@@ -583,6 +617,10 @@ class CycleCalculationService(
 
         if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can settle refunds")
+        }
+
+        if (ledger.status == "SETTLED") {
+            throw ResponseStatusException(HttpStatus.CONFLICT, "Ledger entry has already been settled")
         }
 
         if (ledger.entryType != LedgerEntryType.REFUND_DUE) {
@@ -624,6 +662,10 @@ class CycleCalculationService(
 
         if (membership.status != MembershipStatus.ACTIVE || !membership.role.isOwnerOrManager) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Mess Owner or Managers can collect dues")
+        }
+
+        if (ledger.status == "SETTLED") {
+            throw ResponseStatusException(HttpStatus.CONFLICT, "Ledger entry has already been collected/settled")
         }
 
         if (ledger.entryType != LedgerEntryType.DUES) {

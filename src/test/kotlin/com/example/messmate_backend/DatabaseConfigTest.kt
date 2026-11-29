@@ -39,4 +39,31 @@ class DatabaseConfigTest {
         assertEquals("defaultUser", user)
         assertEquals("defaultPass", pass)
     }
+
+    @Test
+    fun testDataSourceFailsFastWhenDbUrlMissing() {
+        val config = DatabaseConfig(defaultUrl = "", defaultUsername = "u", defaultPassword = "p")
+        val ex = org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            config.dataSource()
+        }
+        assertTrue(ex.message?.contains("DB_URL environment variable is missing or blank") == true)
+    }
+
+    @Test
+    fun testDataSourceFailsFastWhenDbUsernameMissing() {
+        val config = DatabaseConfig(defaultUrl = "jdbc:postgresql://localhost:5432/db", defaultUsername = "", defaultPassword = "p")
+        val ex = org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            config.dataSource()
+        }
+        assertTrue(ex.message?.contains("DB_USERNAME environment variable is missing or blank") == true)
+    }
+
+    @Test
+    fun testDataSourceFailsFastWhenDbPasswordMissing() {
+        val config = DatabaseConfig(defaultUrl = "jdbc:postgresql://localhost:5432/db", defaultUsername = "u", defaultPassword = "")
+        val ex = org.junit.jupiter.api.assertThrows<IllegalStateException> {
+            config.dataSource()
+        }
+        assertTrue(ex.message?.contains("DB_PASSWORD environment variable is missing or blank") == true)
+    }
 }

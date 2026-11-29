@@ -1,9 +1,11 @@
 package com.example.messmate_backend.service
 
 import com.example.messmate_backend.dto.*
+import com.example.messmate_backend.entity.MessMembership
 import com.example.messmate_backend.entity.User
 import com.example.messmate_backend.model.enums.JoinRequestStatus
 import com.example.messmate_backend.model.enums.MembershipStatus
+import com.example.messmate_backend.model.enums.MessPhase
 import com.example.messmate_backend.repository.MealJoinRequestRepository
 import com.example.messmate_backend.repository.MessMembershipRepository
 import com.example.messmate_backend.repository.UserRepository
@@ -21,8 +23,31 @@ class AuthService(
     private val membershipRepository: MessMembershipRepository,
     private val joinRequestRepository: MealJoinRequestRepository,
     private val passwordEncoder: PasswordEncoder,
-    private val tokenProvider: JwtTokenProvider
+    private val tokenProvider: JwtTokenProvider,
+    private val messPhaseService: MessPhaseService
 ) {
+
+    private fun buildMembershipDto(membership: MessMembership): MembershipDto {
+        val phaseInfo = try {
+            messPhaseService.getPhaseInfo(membership.messId)
+        } catch (_: Exception) {
+            null
+        }
+        return MembershipDto(
+            id = membership.id,
+            mealId = membership.messId,
+            mealName = membership.mess?.name ?: "Unknown Meal",
+            mealCode = membership.mess?.code ?: "",
+            role = membership.role,
+            status = membership.status,
+            joinDate = membership.joinDate,
+            messPhase = phaseInfo?.phase ?: MessPhase.ACTIVE,
+            startDate = phaseInfo?.startDate,
+            endDate = phaseInfo?.endDate,
+            passiveStartDate = phaseInfo?.passiveStartDate,
+            previousMessId = membership.mess?.previousMessId
+        )
+    }
 
     private fun mapUserDto(user: User): UserDto {
         return UserDto(
@@ -105,17 +130,7 @@ class AuthService(
 
         val token = tokenProvider.generateToken(user.email, user.id, role)
 
-        val membershipDto = membership.map {
-            MembershipDto(
-                id = it.id,
-                mealId = it.messId,
-                mealName = it.mess?.name ?: "Unknown Meal",
-                mealCode = it.mess?.code ?: "",
-                role = it.role,
-                status = it.status,
-                joinDate = it.joinDate
-            )
-        }.orElse(null)
+        val membershipDto = membership.map { buildMembershipDto(it) }.orElse(null)
 
         val pendingRequest = if (membershipDto == null) findPendingJoinRequest(user.id) else null
 
@@ -137,17 +152,7 @@ class AuthService(
 
         val token = tokenProvider.generateToken(user.email, user.id, role)
 
-        val membershipDto = membership.map {
-            MembershipDto(
-                id = it.id,
-                mealId = it.messId,
-                mealName = it.mess?.name ?: "Unknown Meal",
-                mealCode = it.mess?.code ?: "",
-                role = it.role,
-                status = it.status,
-                joinDate = it.joinDate
-            )
-        }.orElse(null)
+        val membershipDto = membership.map { buildMembershipDto(it) }.orElse(null)
 
         val pendingRequest = if (membershipDto == null) findPendingJoinRequest(user.id) else null
 

@@ -24,6 +24,7 @@ interface MessRepository : JpaRepository<Mess, String> {
 @Repository
 interface MessMembershipRepository : JpaRepository<MessMembership, String> {
     fun findByUserIdAndStatus(userId: String, status: MembershipStatus): Optional<MessMembership>
+    fun findAllByUserId(userId: String): List<MessMembership>
     fun findByMessIdAndUserId(messId: String, userId: String): Optional<MessMembership>
     fun findAllByMessId(messId: String): List<MessMembership>
     fun findAllByMessIdAndStatus(messId: String, status: MembershipStatus): List<MessMembership>
@@ -71,6 +72,7 @@ interface DailyMealStatusRepository : JpaRepository<DailyMealStatus, String> {
 
 @Repository
 interface GuestMealRepository : JpaRepository<GuestMeal, String> {
+    fun findAllByCycleId(cycleId: String): List<GuestMeal>
     fun findAllByCycleIdAndHostUserId(cycleId: String, hostUserId: String): List<GuestMeal>
     fun findAllByMessIdAndDate(messId: String, date: LocalDate): List<GuestMeal>
 }
@@ -79,10 +81,12 @@ interface GuestMealRepository : JpaRepository<GuestMeal, String> {
 interface ExpenseRepository : JpaRepository<Expense, String> {
     fun findAllByCycleIdOrderByExpenseDateDesc(cycleId: String): List<Expense>
     fun findAllByMessIdOrderByExpenseDateDesc(messId: String): List<Expense>
+    fun findAllByCorrectsExpenseId(correctsExpenseId: String): List<Expense>
 }
 
 @Repository
 interface DepositRepository : JpaRepository<Deposit, String> {
+    fun findAllByCycleId(cycleId: String): List<Deposit>
     fun findAllByCycleIdAndUserId(cycleId: String, userId: String): List<Deposit>
     fun findAllByMessIdOrderByDepositDateDesc(messId: String): List<Deposit>
     fun findAllByMessIdAndStatusOrderByDepositDateDesc(messId: String, status: DepositStatus): List<Deposit>
@@ -93,6 +97,7 @@ interface DepositRepository : JpaRepository<Deposit, String> {
 @Repository
 interface MealCalculationRepository : JpaRepository<MealCalculation, String> {
     fun findByCycleId(cycleId: String): Optional<MealCalculation>
+    fun findAllByMessId(messId: String): List<MealCalculation>
 }
 
 @Repository

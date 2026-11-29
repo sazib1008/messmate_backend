@@ -82,15 +82,12 @@ enum class ExpenseCategory {
         @JvmStatic
         @com.fasterxml.jackson.annotation.JsonCreator
         fun fromString(value: String?): ExpenseCategory {
-            if (value.isNullOrBlank()) return MEAL_VARIABLE
+            if (value.isNullOrBlank()) {
+                throw IllegalArgumentException("Expense category cannot be blank")
+            }
             val normalized = value.trim().uppercase().replace(" ", "_").replace("-", "_")
-            return entries.firstOrNull { it.name == normalized }?.canonicalCategory
-                ?: when {
-                    normalized.contains("FIXED") || normalized.contains("OVERHEAD") || normalized.contains("SALARY") || normalized.contains("GAS") || normalized.contains("UTIL") -> FIXED_OVERHEAD
-                    normalized.contains("INDIVIDUAL") || normalized.contains("DIRECT") || normalized.contains("RENT") || normalized.contains("PENALTY") -> INDIVIDUAL_DIRECT
-                    normalized.contains("AD_HOC") || normalized.contains("SPECIAL") || normalized.contains("FEAST") || normalized.contains("EVENT") -> AD_HOC_SPECIAL
-                    else -> MEAL_VARIABLE
-                }
+            return entries.firstOrNull { it.name == normalized }
+                ?: throw IllegalArgumentException("Unknown expense category: $value")
         }
     }
 }
@@ -117,6 +114,7 @@ enum class LedgerEntryType {
     REFUND,
     REFUND_DUE,
     DUES,
+    @Deprecated("Surplus funds must never be forfeited; settled via REFUND_DUE offline.")
     SURPLUS_FORFEITED
 }
 
@@ -130,4 +128,10 @@ enum class VoteStatus {
 enum class VoteDecision {
     APPROVE,
     REJECT
+}
+
+enum class MessPhase {
+    SETUP,
+    ACTIVE,
+    PASSIVE
 }

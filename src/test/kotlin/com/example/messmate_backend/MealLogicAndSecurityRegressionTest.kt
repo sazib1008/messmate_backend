@@ -510,10 +510,11 @@ class MealLogicAndSecurityRegressionTest {
         val cyclePausedDayRepo = mock(CyclePausedDayRepository::class.java)
         val userRepo = mock(UserRepository::class.java)
 
+        val messPhaseService = mock(MessPhaseService::class.java)
         val mealService = MealService(
             dailyMealStatusRepo, guestMealRepo, membershipRepo, diningConfigRepo,
             sessionConfigRepo, diningCycleRepo, cycleConfigRepo, cyclePausedDayRepo,
-            userRepo, effectiveMealService
+            userRepo, effectiveMealService, messPhaseService
         )
 
         val user = User(id = "u1", email = "test@messmate.com", fullName = "Test User")
@@ -546,9 +547,11 @@ class MealLogicAndSecurityRegressionTest {
         val notificationService = mock(NotificationService::class.java)
 
         val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
+        val messPhaseService = mock(MessPhaseService::class.java)
+        val depositRepo = mock(DepositRepository::class.java)
         val messService = MessService(
             messRepo, membershipRepo, userRepo, diningConfigRepo, sessionConfigRepo,
-            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService, messAuthService
+            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService, messAuthService, messPhaseService, depositRepo
         )
 
         val attacker = User(id = "u_attacker", email = "attacker@othermess.com")
@@ -577,7 +580,9 @@ class MealLogicAndSecurityRegressionTest {
         val userRepo = mock(UserRepository::class.java)
 
         val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
-        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo, messAuthService)
+        val messPhaseService = mock(MessPhaseService::class.java)
+        `when`(messPhaseService.getPhase("mess1")).thenReturn(MessPhase.ACTIVE)
+        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo, messAuthService, messPhaseService)
 
         val manager = User(id = "u_mgr", email = "mgr@messmate.com")
         val membership = MessMembership(id = "m1", messId = "mess1", userId = "u_mgr", role = UserRole.PRIMARY_MANAGER, status = MembershipStatus.ACTIVE)
@@ -591,7 +596,7 @@ class MealLogicAndSecurityRegressionTest {
         `when`(membershipRepo.findByMessIdAndUserId("mess1", "u_foreign_victim")).thenReturn(Optional.empty())
 
         val req = CreateExpenseRequest(
-            category = ExpenseCategory.INDIVIDUAL_DIRECT,
+            category = ExpenseCategory.MEAL_VARIABLE,
             title = "Personal Utility Charge",
             amount = BigDecimal("500.00"),
             expenseDate = LocalDate.now(dhakaZone),

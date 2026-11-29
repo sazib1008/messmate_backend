@@ -669,4 +669,77 @@ class StickyMealStateHermeticTest {
         assertEquals(manager.id, collected.settledById)
         assertNotNull(collected.settledAt)
     }
+
+    // SCENARIO 13: Settlement double-processing rejection (HTTP 409) and wrong-type rejection (HTTP 400)
+    @Test
+    @Transactional
+    fun `scenario 13 - settlement double processing and wrong type rejection`() {
+        val (mess, managerEmail, studentEmail) = createTestMessWithMembers("s13")
+        val student = userRepository.findByEmail(studentEmail).orElseThrow()
+        val manager = userRepository.findByEmail(managerEmail).orElseThrow()
+        val cycle = diningCycleRepository.findFirstByMessIdAndStatus(mess.id, CycleStatus.ACTIVE).orElseThrow()
+
+        // Student deposit 5000 (creates positive surplus -> REFUND_DUE)
+        depositRepository.save(
+            Deposit(
+                messId = mess.id,
+                cycleId = cycle.id,
+                userId = student.id,
+                amount = BigDecimal("5000.00"),
+                status = DepositStatus.APPROVED,
+                depositDate = LocalDateTime.now(dhakaZone)
+            )
+        )
+
+        // Expense = 500
+        expenseRepository.save(
+            Expense(
+                messId = mess.id,
+                cycleId = cycle.id,
+                recordedById = manager.id,
+                category = ExpenseCategory.MEAL_VARIABLE,
+                amount = BigDecimal("500.00"),
+                title = "Test Expense",
+                expenseDate = LocalDate.now(dhakaZone)
+            )
+        )
+
+        cycleCalculationService.calculateAndSave(mess.id, isFinal = true, callerEmail = managerEmail)
+
+        val pending = cycleCalculationService.getPendingSettlements(mess.id, managerEmail)
+        val refundEntry = pending.first { it.entryType == LedgerEntryType.REFUND_DUE }
+        val dueEntry = pending.first { it.entryType == LedgerEntryType.DUES }
+
+        // 1. Wrong type: cannot collectDue on a REFUND_DUE row (HTTP 400)
+        val exWrongTypeRefund = assertThrows<ResponseStatusException> {
+            cycleCalculationService.collectDue(refundEntry.id, managerEmail)
+        }
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, exWrongTypeRefund.statusCode)
+
+        // 2. Wrong type: cannot settleRefund on a DUES row (HTTP 400)
+        val exWrongTypeDue = assertThrows<ResponseStatusException> {
+            cycleCalculationService.settleRefund(dueEntry.id, managerEmail)
+        }
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, exWrongTypeDue.statusCode)
+
+        // 3. Settle refund successfully
+        val settledRefund = cycleCalculationService.settleRefund(refundEntry.id, managerEmail)
+        assertEquals("SETTLED", settledRefund.status)
+
+        // 4. Double-settle refund: rejected with HTTP 409 CONFLICT
+        val exDoubleRefund = assertThrows<ResponseStatusException> {
+            cycleCalculationService.settleRefund(refundEntry.id, managerEmail)
+        }
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, exDoubleRefund.statusCode)
+
+        // 5. Collect due successfully
+        val collectedDue = cycleCalculationService.collectDue(dueEntry.id, managerEmail)
+        assertEquals("SETTLED", collectedDue.status)
+
+        // 6. Double-collect due: rejected with HTTP 409 CONFLICT
+        val exDoubleDue = assertThrows<ResponseStatusException> {
+            cycleCalculationService.collectDue(dueEntry.id, managerEmail)
+        }
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, exDoubleDue.statusCode)
+    }
 }
