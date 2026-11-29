@@ -3,7 +3,6 @@ package com.example.messmate_backend.service
 import com.example.messmate_backend.dto.CreateDepositRequest
 import com.example.messmate_backend.dto.DepositResponse
 import com.example.messmate_backend.dto.ReviewDepositRequest
-import com.example.messmate_backend.dto.UpdateDepositRequest
 import com.example.messmate_backend.entity.BalanceLedger
 import com.example.messmate_backend.entity.Deposit
 import com.example.messmate_backend.model.enums.*
@@ -22,7 +21,9 @@ class DepositService(
     private val diningCycleRepository: DiningCycleRepository,
     private val balanceLedgerRepository: BalanceLedgerRepository,
     private val userRepository: UserRepository,
-    private val notificationService: NotificationService
+    private val notificationService: NotificationService,
+    private val messAuthService: MessAuthorizationService,
+    private val messPhaseService: MessPhaseService
 ) {
 
     private fun resolveUserId(identifier: String): String {
@@ -50,6 +51,10 @@ class DepositService(
         val actualUserId = resolveUserId(userId)
         val membership = messMembershipRepository.findByUserIdAndStatus(actualUserId, MembershipStatus.ACTIVE)
             .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "User has no active Meal membership") }
+
+        if (messPhaseService.getPhase(membership.messId) == MessPhase.PASSIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Deposits are closed in PASSIVE phase.")
+        }
 
         val activeCycle = diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.ACTIVE)
             .orElseGet {
@@ -105,7 +110,10 @@ class DepositService(
             }
         }
 
-        return deposits.map { mapToResponse(it) }
+        val userIds = deposits.flatMap { listOfNotNull(it.userId, it.approvedById) }.toSet()
+        val usersById = if (userIds.isEmpty()) emptyMap() else userRepository.findAllById(userIds).associateBy { it.id }
+
+        return deposits.map { mapToResponse(it, usersById) }
     }
 
     @Transactional
@@ -119,7 +127,7 @@ class DepositService(
 
         if (deposit.status != DepositStatus.PENDING) {
             throw ResponseStatusException(
-                HttpStatus.BAD_REQUEST,
+                HttpStatus.CONFLICT,
                 "Deposit has already been processed with status: ${deposit.status}"
             )
         }
@@ -127,8 +135,8 @@ class DepositService(
         val reviewerMembership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualReviewerId)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "Reviewer does not belong to this Meal") }
 
-        if (!reviewerMembership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can review deposits")
+        if (reviewerMembership.status != MembershipStatus.ACTIVE || !reviewerMembership.role.isOwnerOrManager) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only active Meal Owner or Managers can review deposits")
         }
 
         deposit.approvedById = actualReviewerId
@@ -192,96 +200,26 @@ class DepositService(
 
     @Transactional(readOnly = true)
     fun getDepositById(depositId: String, callerUserId: String): DepositResponse {
-        val actualCallerId = resolveUserId(callerUserId)
         val deposit = depositRepository.findById(depositId)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit not found with ID: $depositId") }
 
-        val callerMembership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualCallerId)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "User does not belong to this Meal") }
+        val (caller, callerMembership) = messAuthService.requireActiveMemberInMess(deposit.messId, callerUserId)
 
-        if (!callerMembership.role.isOwnerOrManager && deposit.userId != actualCallerId) {
+        if (!callerMembership.role.isOwnerOrManager && deposit.userId != caller.id) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Students can only view their own deposit records")
         }
 
         return mapToResponse(deposit)
     }
 
-    /**
-     * Update non-financial deposit metadata only: paymentMethod, transactionRef, notes.
-     *
-     * The [amount] field is intentionally NOT part of [UpdateDepositRequest].
-     * The amount is set by the student at submission time and is immutable thereafter.
-     * If the amount is wrong, the manager must REJECT the deposit and ask the student
-     * to resubmit with the correct amount — never edit in place.
-     */
-    @Transactional
-    fun updateDeposit(depositId: String, managerUserId: String, req: UpdateDepositRequest): DepositResponse {
-        val actualManagerId = resolveUserId(managerUserId)
-        val deposit = depositRepository.findById(depositId)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit not found with ID: $depositId") }
-
-        // Guard: cannot edit a deposit from a concluded cycle
-        assertCycleNotCompleted(deposit.cycleId)
-
-        val membership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualManagerId)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "Manager does not belong to this Meal") }
-
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can edit deposits")
+    private fun mapToResponse(
+        deposit: Deposit,
+        usersById: Map<String, com.example.messmate_backend.entity.User>? = null
+    ): DepositResponse {
+        val user = usersById?.get(deposit.userId) ?: userRepository.findById(deposit.userId).orElse(null)
+        val reviewer = deposit.approvedById?.let { id ->
+            usersById?.get(id) ?: userRepository.findById(id).orElse(null)
         }
-
-        // Patch only non-financial fields; amount stays untouched
-        req.paymentMethod?.let { deposit.paymentMethod = it }
-        req.transactionRef?.let { deposit.transactionRef = it.trim() }
-        req.notes?.let { deposit.notes = it.trim() }
-        deposit.updatedAt = LocalDateTime.now()
-
-        val saved = depositRepository.save(deposit)
-        return mapToResponse(saved)
-    }
-
-    @Transactional
-    fun deleteDeposit(depositId: String, managerUserId: String) {
-        val actualManagerId = resolveUserId(managerUserId)
-        val deposit = depositRepository.findById(depositId)
-            .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit not found with ID: $depositId") }
-
-        // Guard: cannot delete a deposit from a concluded cycle
-        assertCycleNotCompleted(deposit.cycleId)
-
-        val membership = messMembershipRepository.findByMessIdAndUserId(deposit.messId, actualManagerId)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "Manager does not belong to this Meal") }
-
-        if (!membership.role.isOwnerOrManager) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only Meal Owner or Managers can delete deposits")
-        }
-
-        // If the deposit was already approved, reverse its ledger impact
-        if (deposit.status == DepositStatus.APPROVED) {
-            val latestLedger = balanceLedgerRepository.findFirstByUserIdOrderByCreatedAtDesc(deposit.userId)
-            val prevBalance = latestLedger.map { it.balanceAfter }.orElse(BigDecimal.ZERO)
-            val newBalance = prevBalance.subtract(deposit.amount)
-
-            val reversalEntry = BalanceLedger(
-                messId = deposit.messId,
-                userId = deposit.userId,
-                cycleId = deposit.cycleId,
-                entryType = LedgerEntryType.ADJUSTMENT,
-                amount = deposit.amount,
-                balanceAfter = newBalance,
-                referenceId = deposit.id,
-                description = "Reversal for deleted approved deposit #${deposit.id.take(8)}",
-                createdAt = LocalDateTime.now()
-            )
-            balanceLedgerRepository.save(reversalEntry)
-        }
-
-        depositRepository.delete(deposit)
-    }
-
-    private fun mapToResponse(deposit: Deposit): DepositResponse {
-        val user = userRepository.findById(deposit.userId).orElse(null)
-        val reviewer = deposit.approvedById?.let { userRepository.findById(it).orElse(null) }
 
         return DepositResponse(
             id = deposit.id,

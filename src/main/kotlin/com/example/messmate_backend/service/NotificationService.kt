@@ -5,8 +5,10 @@ import com.example.messmate_backend.repository.DeviceTokenRepository
 import com.example.messmate_backend.repository.UserRepository
 import com.google.firebase.messaging.*
 import org.slf4j.LoggerFactory
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 import java.time.LocalDateTime
 
 data class DeviceTokenRegistrationDto(
@@ -64,12 +66,29 @@ class NotificationService(
     }
 
     @Transactional
-    fun unregisterDeviceToken(token: String) {
+    fun unregisterDeviceToken(token: String, callerIdentifier: String? = null) {
         val cleanToken = token.trim()
-        if (cleanToken.isNotBlank()) {
-            deviceTokenRepository.deleteByToken(cleanToken)
-            logger.info("Unregistered FCM device token: $cleanToken")
+        if (cleanToken.isBlank()) {
+            if (callerIdentifier != null) {
+                throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Device token must not be blank")
+            }
+            return
         }
+
+        if (callerIdentifier != null) {
+            val actualCallerId = resolveUserId(callerIdentifier)
+            val existing = deviceTokenRepository.findByToken(cleanToken)
+                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Device token not found") }
+            if (existing.userId != actualCallerId) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot delete another user's device token")
+            }
+            deviceTokenRepository.delete(existing)
+            logger.info("Unregistered FCM device token for user $actualCallerId")
+            return
+        }
+
+        deviceTokenRepository.deleteByToken(cleanToken)
+        logger.info("Unregistered FCM device token: $cleanToken")
     }
 
     fun getTokensForUser(userId: String): List<String> {

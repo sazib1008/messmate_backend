@@ -76,27 +76,28 @@ class MessController(
         return ResponseEntity.ok(messService.reviewJoinRequest(id, requestId, review, authentication.name))
     }
 
-    @PostMapping("/join")
-    fun joinMess(
-        @AuthenticationPrincipal userDetails: UserDetails,
-        @RequestBody request: JoinMessRequest
-    ): ResponseEntity<MembershipDto> {
-        return ResponseEntity.ok(messService.joinMess(userDetails.username, request))
-    }
-
     @GetMapping("/{id}")
-    fun getMealDetails(@PathVariable id: String): ResponseEntity<MealDto> {
-        return ResponseEntity.ok(messService.getMealDetails(id))
+    fun getMealDetails(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<MealDto> {
+        return ResponseEntity.ok(messService.getMealDetails(id, authentication.name))
     }
 
     @GetMapping("/{id}/members")
-    fun getMembers(@PathVariable id: String): ResponseEntity<List<Map<String, Any?>>> {
-        return ResponseEntity.ok(messService.getMembers(id))
+    fun getMembers(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<List<Map<String, Any?>>> {
+        return ResponseEntity.ok(messService.getMembers(id, authentication.name))
     }
 
     @GetMapping("/{id}/config")
-    fun getDiningConfig(@PathVariable id: String): ResponseEntity<DiningConfigDto> {
-        return ResponseEntity.ok(messService.getDiningConfig(id))
+    fun getDiningConfig(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<DiningConfigDto> {
+        return ResponseEntity.ok(messService.getDiningConfig(id, authentication.name))
     }
 
     @PutMapping("/{id}/config")
@@ -109,7 +110,6 @@ class MessController(
         return ResponseEntity.ok(
             messService.updateDiningConfig(
                 id,
-                request.defaultCarryForward,
                 request.sessions,
                 authentication.name
             )
@@ -151,10 +151,56 @@ class MessController(
     fun removeMember(
         @PathVariable id: String,
         @PathVariable membershipId: String,
+        @RequestParam(required = false) reason: String? = null,
         authentication: Authentication
     ): ResponseEntity<Map<String, Any?>> {
         return ResponseEntity.ok(
-            messService.removeMember(id, membershipId, authentication.name)
+            messService.removeMember(id, membershipId, authentication.name, reason)
+        )
+    }
+
+    @PostMapping("/{id}/leave")
+    fun leaveMess(
+        @PathVariable id: String,
+        @RequestParam(required = false) reason: String? = null,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.leaveMess(id, authentication.name, reason)
+        )
+    }
+
+    @PostMapping("/{id}/nominate-manager/{membershipId}")
+    fun nominateSecondManager(
+        @PathVariable id: String,
+        @PathVariable membershipId: String,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.nominateSecondManager(id, membershipId, authentication.name)
+        )
+    }
+
+    data class UpdateStartDateRequest(val startDate: java.time.LocalDate)
+
+    @PutMapping("/{id}/start-date")
+    fun updateStartDate(
+        @PathVariable id: String,
+        @RequestBody request: UpdateStartDateRequest,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.updateStartDate(id, request.startDate, authentication.name)
+        )
+    }
+
+    @DeleteMapping("/{id}")
+    fun cancelSetupMess(
+        @PathVariable id: String,
+        authentication: Authentication
+    ): ResponseEntity<Map<String, Any?>> {
+        return ResponseEntity.ok(
+            messService.cancelSetupMess(id, authentication.name)
         )
     }
 }

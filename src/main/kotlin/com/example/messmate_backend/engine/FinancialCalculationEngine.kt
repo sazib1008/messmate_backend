@@ -82,7 +82,9 @@ data class MemberSettlementSummary(
     val totalCost: BigDecimal,
     val totalDeposits: BigDecimal,
     val netBalance: BigDecimal,
-    val hasNegativeBalance: Boolean
+    val hasNegativeBalance: Boolean,
+    val divisorN: Int = 0,
+    val removedMemberCount: Int = 0
 )
 
 data class CycleCalculationResult(
@@ -100,7 +102,9 @@ data class CycleCalculationResult(
     val volatilityReason: String? = null,
     val isRateAnomalous: Boolean = false,
     val rateWarning: String? = null,
-    val memberSummaries: List<MemberSettlementSummary>
+    val memberSummaries: List<MemberSettlementSummary>,
+    val divisorN: Int = 0,
+    val removedMemberCount: Int = 0
 )
 
 object FinancialCalculationEngine {
@@ -174,6 +178,7 @@ object FinancialCalculationEngine {
         // 4. Rule 2: Fixed Overhead Engine
         // Regardless of days present or meals eaten, all active members share fixed costs equally (1/N)
         val activeMemberCount = members.size
+        val removedMembersCount = members.count { it.leaveDate != null }
         val fixedOverheadPerMember = if (activeMemberCount > 0) {
             fixedOverheadExpenses.divide(BigDecimal(activeMemberCount), 2, RoundingMode.HALF_UP)
         } else {
@@ -260,7 +265,9 @@ object FinancialCalculationEngine {
                 totalCost = totalCost,
                 totalDeposits = member.totalDeposits.setScale(2, RoundingMode.HALF_UP),
                 netBalance = netBalance,
-                hasNegativeBalance = hasNegativeBalance
+                hasNegativeBalance = hasNegativeBalance,
+                divisorN = activeMemberCount,
+                removedMemberCount = removedMembersCount
             )
         }
 
@@ -295,7 +302,9 @@ object FinancialCalculationEngine {
             volatilityReason = volatilityReason,
             isRateAnomalous = isRateAnomalous,
             rateWarning = rateWarning,
-            memberSummaries = summaries
+            memberSummaries = summaries,
+            divisorN = activeMemberCount,
+            removedMemberCount = removedMembersCount
         )
     }
 

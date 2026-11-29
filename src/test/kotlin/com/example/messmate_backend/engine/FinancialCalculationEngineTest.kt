@@ -458,5 +458,184 @@ class FinancialCalculationEngineTest {
         val shakilCorrected = correctedResult.memberSummaries.first { it.userId == "shakil" }
         assertEquals(BigDecimal("10560.00"), shakilCorrected.netBalance)
     }
+
+    @Test
+    fun `test 8180 worked example with expense correction and divisor N transparency`() {
+        val timeline = CycleTimeline(startDate = startDate, targetActiveDays = 30)
+
+        // 3 members: 2 active, 1 removed member (leaveDate != null)
+        val members = listOf(
+            MemberMealInput("alice", "Alice", startDate, null, BigDecimal("30.0"), BigDecimal.ZERO, BigDecimal("5000.0")),
+            MemberMealInput("bob", "Bob", startDate, null, BigDecimal("26.0"), BigDecimal.ZERO, BigDecimal("4000.0")),
+            MemberMealInput("charlie", "Charlie", startDate, startDate.plusDays(10), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal("1000.0"))
+        )
+
+        // 8,180 worked example:
+        // Variable: 6,180.00
+        // Fixed: 2,000.00
+        // Correction: -180.00 on MEAL_VARIABLE
+        val expenses = listOf(
+            ExpenseItemInput(
+                id = "exp-1",
+                category = com.example.messmate_backend.model.enums.ExpenseCategory.MEAL_VARIABLE,
+                amount = BigDecimal("6180.00")
+            ),
+            ExpenseItemInput(
+                id = "exp-2",
+                category = com.example.messmate_backend.model.enums.ExpenseCategory.FIXED_OVERHEAD,
+                amount = BigDecimal("2000.00")
+            ),
+            ExpenseItemInput(
+                id = "exp-3-correction",
+                category = com.example.messmate_backend.model.enums.ExpenseCategory.MEAL_VARIABLE,
+                amount = BigDecimal("-180.00")
+            )
+        )
+
+        val result = FinancialCalculationEngine.calculateSettlement(
+            timeline = timeline,
+            asOfDate = startDate.plusDays(29),
+            members = members,
+            expenses = expenses,
+            isFinal = true
+        )
+
+        // Divisor N transparency
+        assertEquals(3, result.divisorN, "Divisor N must be 3 (all non-chef members)")
+        assertEquals(1, result.removedMemberCount, "Removed member count must be 1 (Charlie)")
+
+        // Totals:
+        // Total expenses: 6,180 + 2,000 - 180 = 8,000.00
+        assertEquals(BigDecimal("8000.00"), result.totalExpenses)
+        // Consumed units = 30 + 26 = 56.00
+        assertEquals(BigDecimal("56.00"), result.totalCountedUnits)
+        // Effective meal rate: 6,000.00 / 56 = 107.1429
+        assertEquals(BigDecimal("107.1429"), result.mealRate)
+
+        // Fixed overhead per member = 2,000 / 3 = 666.67
+        val fixedExpected = BigDecimal("2000.00").divide(BigDecimal(3), 2, java.math.RoundingMode.HALF_UP)
+        assertEquals(BigDecimal("666.67"), fixedExpected)
+
+        val alice = result.memberSummaries.first { it.userId == "alice" }
+        // Alice variable cost: 30 * 107.1429 = 3214.29
+        assertEquals(BigDecimal("3214.29"), alice.mealCost)
+        assertEquals(BigDecimal("666.67"), alice.fixedOverheadCost)
+        // Alice total cost = 3214.29 + 666.67 = 3880.96
+        assertEquals(BigDecimal("3880.96"), alice.totalCost)
+        // Alice net balance = 5000 - 3880.96 = 1119.04
+        assertEquals(BigDecimal("1119.04"), alice.netBalance)
+        assertFalse(alice.hasNegativeBalance)
+
+        val charlie = result.memberSummaries.first { it.userId == "charlie" }
+        // Charlie consumed 0 meals, but pays 1/N fixed overhead
+        assertEquals(BigDecimal.ZERO.setScale(2), charlie.mealCost)
+        assertEquals(BigDecimal("666.67"), charlie.fixedOverheadCost)
+        assertEquals(BigDecimal("666.67"), charlie.totalCost)
+        // Charlie net balance = 1000 - 666.67 = 333.33
+        assertEquals(BigDecimal("333.33"), charlie.netBalance)
+    }
+
+    @Test
+    fun `test 8180 worked example with units 28-14-7-7 and corrections`() {
+        val timeline = CycleTimeline(startDate = startDate, targetActiveDays = 30)
+
+        // 4 members with units 28, 14, 7, 7 (Total units = 56)
+        val initialMembers = listOf(
+            MemberMealInput("m1", "Member 1", startDate, null, BigDecimal("28.0"), BigDecimal.ZERO, BigDecimal("4000.00")),
+            MemberMealInput("m2", "Member 2", startDate, null, BigDecimal("14.0"), BigDecimal.ZERO, BigDecimal("2500.00")),
+            MemberMealInput("m3", "Member 3", startDate, null, BigDecimal("7.0"), BigDecimal.ZERO, BigDecimal("1500.00")),
+            MemberMealInput("m4", "Member 4", startDate, null, BigDecimal("7.0"), BigDecimal.ZERO, BigDecimal("1000.00"))
+        )
+
+        // 8,180 BDT expenses: meal 6,180 + fixed 2,000
+        val initialExpenses = listOf(
+            ExpenseItemInput("e1", com.example.messmate_backend.model.enums.ExpenseCategory.MEAL_VARIABLE, BigDecimal("6180.00")),
+            ExpenseItemInput("e2", com.example.messmate_backend.model.enums.ExpenseCategory.FIXED_OVERHEAD, BigDecimal("2000.00"))
+        )
+
+        // Stage 1: Before corrections
+        val result1 = FinancialCalculationEngine.calculateSettlement(
+            timeline = timeline,
+            asOfDate = startDate.plusDays(29),
+            members = initialMembers,
+            expenses = initialExpenses,
+            isFinal = true
+        )
+
+        assertEquals(BigDecimal("8180.00"), result1.totalExpenses)
+        assertEquals(BigDecimal("6180.00"), result1.mealVariableExpenses)
+        assertEquals(BigDecimal("2000.00"), result1.fixedOverheadExpenses)
+        assertEquals(BigDecimal("56.00"), result1.totalCountedUnits)
+        assertEquals(BigDecimal("110.3571"), result1.mealRate)
+        assertEquals(4, result1.divisorN)
+        assertEquals(0, result1.removedMemberCount)
+
+        val m1_1 = result1.memberSummaries.first { it.userId == "m1" }
+        assertEquals(BigDecimal("3090.00"), m1_1.mealCost)
+        assertEquals(BigDecimal("500.00"), m1_1.fixedOverheadCost)
+        assertEquals(BigDecimal("3590.00"), m1_1.totalCost)
+        assertEquals(BigDecimal("410.00"), m1_1.netBalance)
+        assertEquals(4, m1_1.divisorN)
+
+        val m4_1 = result1.memberSummaries.first { it.userId == "m4" }
+        assertEquals(BigDecimal("772.50"), m4_1.mealCost)
+        assertEquals(BigDecimal("500.00"), m4_1.fixedOverheadCost)
+        assertEquals(BigDecimal("1272.50"), m4_1.totalCost)
+        assertEquals(BigDecimal("-272.50"), m4_1.netBalance)
+        assertTrue(m4_1.hasNegativeBalance)
+
+        // Stage 2: Add expense correction (-180.00 on meal) and deposit correction (-500.00 on m1)
+        val correctedExpenses = initialExpenses + listOf(
+            ExpenseItemInput("e1-corr", com.example.messmate_backend.model.enums.ExpenseCategory.MEAL_VARIABLE, BigDecimal("-180.00"))
+        )
+        // M1 deposit becomes 4,000 - 500 = 3,500
+        val correctedMembers = listOf(
+            MemberMealInput("m1", "Member 1", startDate, null, BigDecimal("28.0"), BigDecimal.ZERO, BigDecimal("3500.00")),
+            MemberMealInput("m2", "Member 2", startDate, null, BigDecimal("14.0"), BigDecimal.ZERO, BigDecimal("2500.00")),
+            MemberMealInput("m3", "Member 3", startDate, null, BigDecimal("7.0"), BigDecimal.ZERO, BigDecimal("1500.00")),
+            MemberMealInput("m4", "Member 4", startDate, null, BigDecimal("7.0"), BigDecimal.ZERO, BigDecimal("1000.00"))
+        )
+
+        val result2 = FinancialCalculationEngine.calculateSettlement(
+            timeline = timeline,
+            asOfDate = startDate.plusDays(29),
+            members = correctedMembers,
+            expenses = correctedExpenses,
+            isFinal = true
+        )
+
+        // New totals: 8,180 - 180 = 8,000.00; meal variable = 6,000.00
+        assertEquals(BigDecimal("8000.00"), result2.totalExpenses)
+        assertEquals(BigDecimal("6000.00"), result2.mealVariableExpenses)
+        assertEquals(BigDecimal("2000.00"), result2.fixedOverheadExpenses)
+        assertEquals(BigDecimal("56.00"), result2.totalCountedUnits)
+        assertEquals(BigDecimal("107.1429"), result2.mealRate)
+
+        val m1_2 = result2.memberSummaries.first { it.userId == "m1" }
+        assertEquals(BigDecimal("3000.00"), m1_2.mealCost)
+        assertEquals(BigDecimal("500.00"), m1_2.fixedOverheadCost)
+        assertEquals(BigDecimal("3500.00"), m1_2.totalCost)
+        assertEquals(BigDecimal("3500.00"), m1_2.totalDeposits)
+        assertEquals(BigDecimal("0.00"), m1_2.netBalance)
+
+        val m2_2 = result2.memberSummaries.first { it.userId == "m2" }
+        assertEquals(BigDecimal("1500.00"), m2_2.mealCost)
+        assertEquals(BigDecimal("500.00"), m2_2.fixedOverheadCost)
+        assertEquals(BigDecimal("2000.00"), m2_2.totalCost)
+        assertEquals(BigDecimal("500.00"), m2_2.netBalance)
+
+        val m3_2 = result2.memberSummaries.first { it.userId == "m3" }
+        assertEquals(BigDecimal("750.00"), m3_2.mealCost)
+        assertEquals(BigDecimal("500.00"), m3_2.fixedOverheadCost)
+        assertEquals(BigDecimal("1250.00"), m3_2.totalCost)
+        assertEquals(BigDecimal("250.00"), m3_2.netBalance)
+
+        val m4_2 = result2.memberSummaries.first { it.userId == "m4" }
+        assertEquals(BigDecimal("750.00"), m4_2.mealCost)
+        assertEquals(BigDecimal("500.00"), m4_2.fixedOverheadCost)
+        assertEquals(BigDecimal("1250.00"), m4_2.totalCost)
+        assertEquals(BigDecimal("-250.00"), m4_2.netBalance)
+        assertTrue(m4_2.hasNegativeBalance)
+    }
 }
 

@@ -2,15 +2,28 @@ package com.example.messmate_backend.dto
 
 import com.example.messmate_backend.model.enums.JoinRequestStatus
 import com.example.messmate_backend.model.enums.MembershipStatus
+import com.example.messmate_backend.model.enums.MessPhase
 import com.example.messmate_backend.model.enums.UserRole
 import com.fasterxml.jackson.annotation.JsonProperty
+import jakarta.validation.constraints.Email
+import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraints.Size
 import java.math.BigDecimal
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 data class RegisterRequest(
+    @field:NotBlank(message = "Email is required")
+    @field:Email(message = "Invalid email format")
     val email: String,
+
+    @field:NotBlank(message = "Password is required")
+    @field:Size(min = 8, message = "Password must be at least 8 characters long")
     val password: String,
+
+    @field:NotBlank(message = "Full name is required")
     val fullName: String,
+
     val phone: String? = null,
     val studentId: String? = null,
     val department: String? = null,
@@ -53,6 +66,11 @@ data class MembershipDto(
     val role: UserRole,
     val status: MembershipStatus,
     val joinDate: LocalDateTime,
+    val messPhase: MessPhase = MessPhase.ACTIVE,
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val passiveStartDate: LocalDate? = null,
+    val previousMessId: String? = null,
     // Backwards compatibility aliases
     val messId: String = mealId,
     val messName: String = mealName,
@@ -97,8 +115,9 @@ data class CreateMealRequest(
     val lunchServingEndTime: String? = "14:30",
     val dinnerServingStartTime: String? = "20:30",
     val dinnerServingEndTime: String? = "22:00",
-    val defaultCarryForward: Boolean = true,
-    val combinedSessionRule: String = "SEPARATE"
+    val combinedSessionRule: String = "SEPARATE",
+    val startDate: LocalDate? = null,
+    val previousMessId: String? = null
 )
 
 typealias CreateMessRequest = CreateMealRequest
@@ -111,7 +130,12 @@ data class MealDto(
     val createdById: String,
     val memberCount: Int = 1,
     val currentCycleNumber: Int = 1,
-    val currentCycleStatus: String = "ACTIVE"
+    val currentCycleStatus: String = "ACTIVE",
+    val messPhase: MessPhase = MessPhase.ACTIVE,
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val passiveStartDate: LocalDate? = null,
+    val previousMessId: String? = null
 )
 
 typealias MessDto = MealDto
@@ -124,11 +148,7 @@ data class MealCodeVerificationResponse(
     val mealId: String,
     val name: String,
     val code: String,
-    val address: String?,
-    val ownerName: String,
-    val memberCount: Int,
-    val currentCycleNumber: Int,
-    val currentCycleStatus: String
+    val valid: Boolean = true
 )
 
 data class SubmitJoinRequest(
@@ -140,8 +160,6 @@ data class SubmitJoinRequest(
 data class UpdateMemberRoomRequest(
     val roomNumber: String?
 )
-
-typealias JoinMessRequest = SubmitJoinRequest
 
 data class MealJoinRequestDto(
     val id: String,
@@ -163,12 +181,12 @@ data class MealJoinRequestDto(
 
 data class ReviewJoinRequest(
     val approved: Boolean,
-    val notes: String? = null
+    val notes: String? = null,
+    val role: UserRole? = null
 )
 
 data class StartNewCycleRequest(
     val targetActiveDays: Int = 30,
-    val defaultCarryForward: Boolean = true,
     val breakfastEnabled: Boolean = true,
     val lunchEnabled: Boolean = true,
     val dinnerEnabled: Boolean = true,
@@ -179,8 +197,7 @@ data class StartNewCycleRequest(
     val lunchMultiplier: BigDecimal = BigDecimal("1.00"),
     val dinnerMultiplier: BigDecimal = BigDecimal("1.00"),
     val combinedSessionRule: String = "SEPARATE",
-    val notes: String? = null,
-    val confirmForfeitSurplus: Boolean = false
+    val notes: String? = null
 )
 
 data class CycleConfigurationDto(
@@ -188,7 +205,6 @@ data class CycleConfigurationDto(
     val cycleId: String,
     val mealId: String,
     val currency: String,
-    val defaultCarryForward: Boolean,
     val breakfastEnabled: Boolean,
     val lunchEnabled: Boolean,
     val dinnerEnabled: Boolean,

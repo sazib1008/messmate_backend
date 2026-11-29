@@ -23,9 +23,10 @@ class NotificationController(
 
     @DeleteMapping("/device-token")
     fun unregisterDeviceToken(
+        authentication: Authentication,
         @RequestParam token: String
     ): ResponseEntity<Map<String, String>> {
-        notificationService.unregisterDeviceToken(token)
+        notificationService.unregisterDeviceToken(token, authentication.name)
         return ResponseEntity.ok(mapOf("status" to "success", "message" to "Device token unregistered"))
     }
 }

@@ -20,10 +20,14 @@ class CustomUserDetailsService(
         val user = userRepository.findByEmail(email)
             .orElseThrow { UsernameNotFoundException("User not found with email: $email") }
 
-        val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)
-        val role = membership.map { it.role.name }.orElse("STUDENT")
+        val activeMemberships = membershipRepository.findAllByUserId(user.id)
+            .filter { it.status == MembershipStatus.ACTIVE }
 
-        val authorities = listOf(SimpleGrantedAuthority("ROLE_$role"))
+        val authorities = if (activeMemberships.isEmpty()) {
+            listOf(SimpleGrantedAuthority("ROLE_STUDENT"))
+        } else {
+            activeMemberships.map { SimpleGrantedAuthority("ROLE_${it.role.name}") }.distinct()
+        }
 
         return User(
             user.email,

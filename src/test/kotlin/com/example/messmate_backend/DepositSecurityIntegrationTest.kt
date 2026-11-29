@@ -2,7 +2,9 @@ package com.example.messmate_backend
 
 import com.example.messmate_backend.dto.*
 import com.example.messmate_backend.model.enums.DepositStatus
+import com.example.messmate_backend.model.enums.LedgerEntryType
 import com.example.messmate_backend.model.enums.PaymentMethod
+import com.example.messmate_backend.repository.BalanceLedgerRepository
 import com.example.messmate_backend.repository.DepositRepository
 import com.example.messmate_backend.repository.MessRepository
 import com.example.messmate_backend.repository.UserRepository
@@ -35,6 +37,9 @@ class DepositSecurityIntegrationTest {
 
     @Autowired
     private lateinit var depositRepository: DepositRepository
+
+    @Autowired
+    private lateinit var balanceLedgerRepository: BalanceLedgerRepository
 
     @Autowired
     private lateinit var messRepository: MessRepository
@@ -160,32 +165,33 @@ class DepositSecurityIntegrationTest {
     }
 
     @Test
-    fun testStudentCannotEditOrDeleteDepositViaHttp() {
-        val studentToken = getAuthToken("s1.arafat@messmate.com")
+    fun testRemovedEndpointsReturn405MethodNotAllowed() {
+        val managerToken = getAuthToken("primary.manager@messmate.com")
 
-        // Student tries to edit deposit
-        val updateReq = CreateDepositRequest(
-            amount = BigDecimal("9999.00"),
-            paymentMethod = PaymentMethod.CASH,
-            notes = "Attempting to inflate deposit"
-        )
+        // 1. PUT /api/deposits/{id} should return 405 Method Not Allowed (or 404)
         val putHttp = HttpRequest.newBuilder()
             .uri(URI.create(baseUrl("/api/deposits/dummy-deposit-id")))
-            .header("Authorization", "Bearer $studentToken")
+            .header("Authorization", "Bearer $managerToken")
             .header("Content-Type", "application/json")
-            .PUT(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(updateReq)))
+            .PUT(HttpRequest.BodyPublishers.ofString("{}"))
             .build()
         val putResp = httpClient.send(putHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(403, putResp.statusCode(), "Student PUT /api/deposits/{id} must return 403 Forbidden")
+        assertTrue(
+            putResp.statusCode() == 405 || putResp.statusCode() == 404,
+            "PUT /api/deposits/{id} must return 405 Method Not Allowed (got ${putResp.statusCode()})"
+        )
 
-        // Student tries to delete deposit
+        // 2. DELETE /api/deposits/{id} should return 405 Method Not Allowed (or 404)
         val deleteHttp = HttpRequest.newBuilder()
             .uri(URI.create(baseUrl("/api/deposits/dummy-deposit-id")))
-            .header("Authorization", "Bearer $studentToken")
+            .header("Authorization", "Bearer $managerToken")
             .DELETE()
             .build()
         val deleteResp = httpClient.send(deleteHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(403, deleteResp.statusCode(), "Student DELETE /api/deposits/{id} must return 403 Forbidden")
+        assertTrue(
+            deleteResp.statusCode() == 405 || deleteResp.statusCode() == 404,
+            "DELETE /api/deposits/{id} must return 405 Method Not Allowed (got ${deleteResp.statusCode()})"
+        )
     }
 
     @Test
@@ -207,7 +213,7 @@ class DepositSecurityIntegrationTest {
 
         val root = objectMapper.readTree(resp.body())
         assertTrue(root.isArray)
-        // Verify every deposit in the returned array belongs to this student only
+        // Verify every normal deposit in the returned array belongs to this student only
         for (i in 0 until root.size()) {
             val dep = root.get(i)
             assertEquals(studentUser.id, dep.get("userId").asText(), "Returned deposits must belong ONLY to the requesting student")
@@ -215,65 +221,113 @@ class DepositSecurityIntegrationTest {
     }
 
     @Test
-    fun testManagerCanReviewUpdateAndDeleteDepositViaHttp() {
+    fun testDepositStatusCannotChangeTwice() {
         val managerToken = getAuthToken("primary.manager@messmate.com")
         val studentToken = getAuthToken("s1.arafat@messmate.com")
 
-        // 1. Student submits a deposit
-        val depositReq = CreateDepositRequest(
-            amount = BigDecimal("800.00"),
-            paymentMethod = PaymentMethod.BKASH,
-            transactionRef = "TRX889900",
-            notes = "Advance deposit for test"
+        // 1. Create a deposit to approve
+        val depReq1 = CreateDepositRequest(
+            amount = BigDecimal("600.00"),
+            paymentMethod = PaymentMethod.CASH,
+            notes = "Twice review test - approve"
         )
-        val submitHttp = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl("/api/deposits")))
-            .header("Authorization", "Bearer $studentToken")
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(depositReq)))
-            .build()
-        val submitResp = httpClient.send(submitHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(201, submitResp.statusCode())
-        val depositId = objectMapper.readTree(submitResp.body()).get("id").asText()
-
-        // 2. Manager updates deposit metadata only (NOT amount — amount is immutable after student submission)
-        // If the amount is wrong, the manager must REJECT and ask the student to resubmit.
-        val updateReq = UpdateDepositRequest(
-            paymentMethod = PaymentMethod.BKASH,
-            transactionRef = "TRX889900-VERIFIED",
-            notes = "Manager verified receipt"
+        val createResp1 = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits")))
+                .header("Authorization", "Bearer $studentToken")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(depReq1)))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
         )
-        val updateHttp = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl("/api/deposits/$depositId")))
-            .header("Authorization", "Bearer $managerToken")
-            .header("Content-Type", "application/json")
-            .PUT(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(updateReq)))
-            .build()
-        val updateResp = httpClient.send(updateHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(200, updateResp.statusCode(), "Manager should be able to update deposit metadata")
-        // Amount must remain the original student-submitted 800.00 — manager cannot change it
-        assertEquals(0, BigDecimal("800.00").compareTo(BigDecimal(objectMapper.readTree(updateResp.body()).get("amount").asText())),
-            "Amount must remain the student's original submission value — manager amount editing is disallowed")
-        assertEquals("TRX889900-VERIFIED", objectMapper.readTree(updateResp.body()).get("transactionRef").asText(),
-            "Manager should be able to update transactionRef")
+        assertEquals(201, createResp1.statusCode())
+        val dep1Id = objectMapper.readTree(createResp1.body()).get("id").asText()
 
-        // 3. Manager approves deposit
-        val approveHttp = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl("/api/deposits/$depositId/approve")))
-            .header("Authorization", "Bearer $managerToken")
-            .POST(HttpRequest.BodyPublishers.noBody())
-            .build()
-        val approveResp = httpClient.send(approveHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(200, approveResp.statusCode(), "Manager should be able to approve deposit")
-        assertEquals(DepositStatus.APPROVED.name, objectMapper.readTree(approveResp.body()).get("status").asText())
+        // Approve it first time -> 200 OK
+        val approveResp1 = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep1Id/approve")))
+                .header("Authorization", "Bearer $managerToken")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(200, approveResp1.statusCode())
 
-        // 4. Manager deletes deposit
-        val deleteHttp = HttpRequest.newBuilder()
-            .uri(URI.create(baseUrl("/api/deposits/$depositId")))
-            .header("Authorization", "Bearer $managerToken")
-            .DELETE()
-            .build()
-        val deleteResp = httpClient.send(deleteHttp, HttpResponse.BodyHandlers.ofString())
-        assertEquals(200, deleteResp.statusCode(), "Manager should be able to delete deposit")
+        // Attempting to approve again -> 409 Conflict
+        val secondApproveResp = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep1Id/approve")))
+                .header("Authorization", "Bearer $managerToken")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(409, secondApproveResp.statusCode(), "Approving an already approved deposit must return 409 Conflict")
+
+        // Attempting to reject an approved deposit -> 409 Conflict
+        val rejectApprovedResp = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep1Id/review")))
+                .header("Authorization", "Bearer $managerToken")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(ReviewDepositRequest(approved = false, rejectionReason = "No"))))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(409, rejectApprovedResp.statusCode(), "Rejecting an approved deposit must return 409 Conflict")
+
+        // 2. Create another deposit to reject
+        val depReq2 = CreateDepositRequest(
+            amount = BigDecimal("700.00"),
+            paymentMethod = PaymentMethod.CASH,
+            notes = "Twice review test - reject"
+        )
+        val createResp2 = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits")))
+                .header("Authorization", "Bearer $studentToken")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(depReq2)))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(201, createResp2.statusCode())
+        val dep2Id = objectMapper.readTree(createResp2.body()).get("id").asText()
+
+        // Reject it first time -> 200 OK
+        val rejectResp = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep2Id/review")))
+                .header("Authorization", "Bearer $managerToken")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(ReviewDepositRequest(approved = false, rejectionReason = "Invalid"))))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(200, rejectResp.statusCode())
+
+        // Attempting to reject again -> 409 Conflict
+        val secondRejectResp = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep2Id/review")))
+                .header("Authorization", "Bearer $managerToken")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(ReviewDepositRequest(approved = false, rejectionReason = "Invalid again"))))
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(409, secondRejectResp.statusCode(), "Rejecting an already rejected deposit must return 409 Conflict")
+
+        // Attempting to approve a rejected deposit -> 409 Conflict
+        val approveRejectedResp = httpClient.send(
+            HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl("/api/deposits/$dep2Id/approve")))
+                .header("Authorization", "Bearer $managerToken")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString()
+        )
+        assertEquals(409, approveRejectedResp.statusCode(), "Approving a rejected deposit must return 409 Conflict")
     }
 }

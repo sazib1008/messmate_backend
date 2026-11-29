@@ -23,7 +23,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource
 @EnableMethodSecurity
 class SecurityConfig(
     private val jwtAuthenticationFilter: JwtAuthenticationFilter,
-    @Value("\${cors.allowed-origins:http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,https://messmatebd.vercel.app,https://messmate-frontend.vercel.app,https://*.vercel.app}")
+    private val rateLimitingFilter: RateLimitingFilter,
+    @Value("\${cors.allowed-origins:http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173,https://messmatebd.vercel.app,https://messmate-frontend.vercel.app}")
     private val corsAllowedOrigins: String
 ) {
 
@@ -42,7 +43,7 @@ class SecurityConfig(
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests { auth ->
                 auth
-                    .requestMatchers("/api/auth/**").permitAll()
+                    .requestMatchers("/api/auth/login", "/api/auth/register").permitAll()
                     .requestMatchers("/api/health", "/healthz", "/").permitAll()
                     .requestMatchers("/error").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/menus/**").authenticated()
@@ -61,6 +62,7 @@ class SecurityConfig(
                     .anyRequest().authenticated()
             }
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter::class.java)
+            .addFilterBefore(rateLimitingFilter, JwtAuthenticationFilter::class.java)
 
         return http.build()
     }

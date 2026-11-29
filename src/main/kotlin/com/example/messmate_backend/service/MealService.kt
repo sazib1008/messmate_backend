@@ -7,17 +7,21 @@ import com.example.messmate_backend.entity.DailyMealStatus
 import com.example.messmate_backend.entity.GuestMeal
 import com.example.messmate_backend.model.enums.CycleStatus
 import com.example.messmate_backend.model.enums.MealSession
+import com.example.messmate_backend.model.enums.MealStatus
 import com.example.messmate_backend.model.enums.MembershipStatus
+import com.example.messmate_backend.model.enums.MessPhase
+import com.example.messmate_backend.model.enums.UserRole
 import com.example.messmate_backend.repository.*
+import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.server.ResponseStatusException
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 data class GuestMealDto(
     val id: String,
@@ -41,12 +45,14 @@ class MealService(
     private val cycleConfigRepository: CycleConfigurationRepository,
     private val cyclePausedDayRepository: CyclePausedDayRepository,
     private val userRepository: UserRepository,
-    private val effectiveMealService: EffectiveMealService
+    private val effectiveMealService: EffectiveMealService,
+    private val messPhaseService: MessPhaseService
 ) {
 
+    private val logger = LoggerFactory.getLogger(MealService::class.java)
     private val dhakaZone = ZoneId.of("Asia/Dhaka")
 
-    private fun parseCutoffTime(cutoffTimeStr: String): LocalTime {
+    fun parseCutoffTime(cutoffTimeStr: String): LocalTime {
         val trimmed = cutoffTimeStr.trim()
         val formatter = java.time.format.DateTimeFormatterBuilder()
             .appendPattern("[HH:mm][H:mm]")
@@ -66,30 +72,35 @@ class MealService(
         val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "No active Meal membership found") }
 
-        val messId = membership.messId
-        val mealDate = request.date
-        val session = request.session
-        val today = LocalDate.now(dhakaZone)
-
-        // 1. Cannot alter meals in the past
-        if (mealDate.isBefore(today)) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot alter meal status for past dates")
+        // Rule 5: Chef cannot book or toggle meals
+        if (membership.role == UserRole.CHEF) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Chefs cannot book or toggle meals")
         }
 
-        // 2. Fetch active or expiring cycle
+        val messId = membership.messId
+        val today = LocalDate.now(dhakaZone)
+        val session = request.session
+
+        // Change A & G: Members cannot pick a date; toggle API rejects a request that includes a date
+        if (request.date != null) {
+            throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "Members cannot select dates. Meal toggles apply immediately (before cutoff) or from tomorrow (after cutoff)."
+            )
+        }
+
+        val phaseInfo = messPhaseService.getPhaseInfo(messId)
+        if (phaseInfo.phase == MessPhase.PASSIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Meals are closed when mess is in PASSIVE phase.")
+        }
+
         val cycle = diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.ACTIVE)
             .orElseGet {
                 diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.EXPIRING)
-                    .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "No active dining cycle in this Meal. Wait for owner to start next cycle.") }
+                    .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "No active dining cycle in this mess. Wait for owner to start next cycle.") }
             }
 
-        // 3. Check if date or session is paused
-        val pausesForDate = cyclePausedDayRepository.findAllByCycleIdAndPausedDate(cycle.id, mealDate)
-        if (pausesForDate.any { it.session == null || it.session == session }) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Dining is paused for $session on $mealDate (holiday/campus break)")
-        }
-
-        // 4. Check cutoff time and session settings from cycle configuration
+        // Fetch cutoff time & unit value
         val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElse(null)
         val isEnabled: Boolean
         val cutoffTimeStr: String
@@ -127,48 +138,115 @@ class MealService(
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "$session is currently disabled for this Meal")
         }
 
-        // Cutoff time check in Asia/Dhaka
-        if (mealDate.isEqual(today)) {
-            val cutoff = parseCutoffTime(cutoffTimeStr)
-            val now = LocalTime.now(dhakaZone)
-            if (now.isAfter(cutoff)) {
-                throw ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Cutoff time ($cutoffTimeStr Asia/Dhaka) for $session has already passed for today."
-                )
-            }
+        val cutoff = parseCutoffTime(cutoffTimeStr)
+        val now = LocalTime.now(dhakaZone)
+        val isCutoffPassed = if (phaseInfo.phase == MessPhase.SETUP) false else !now.isBefore(cutoff)
+        val effectiveBaseDate = if (phaseInfo.phase == MessPhase.SETUP) phaseInfo.startDate else today
+
+        if (membership.leaveDate != null && effectiveBaseDate.isAfter(membership.leaveDate!!.toLocalDate())) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot toggle meals after your leave date.")
         }
 
-        // 5. Update or insert daily meal status with concurrency resilience
-        val statusRecord: DailyMealStatus = try {
-            val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, mealDate, session)
-            if (existing.isPresent) {
-                val current = existing.get()
-                current.status = request.status
-                current.unitValue = unitVal
-                current.isAutoCarried = false
-                dailyMealStatusRepository.save(current)
+        // Load all existing manual rows in this cycle for this user
+        val manualRowsInCycle = dailyMealStatusRepository.findAllByUserIdAndCycleIdOrderByDateAsc(user.id, cycle.id)
+            .filter { !it.isAutoCarried }
+
+        val todayEffective = effectiveMealService.getEffectiveMealStatus(
+            member = membership,
+            date = today,
+            session = session,
+            cycleConfig = cycleConfig,
+            diningConfig = diningConfigRepository.findByMessId(messId).orElse(null),
+            pausedDays = cyclePausedDayRepository.findAllByCycleId(cycle.id),
+            manualRowsInCycle = manualRowsInCycle,
+            forCalculation = false
+        )
+
+        val tomorrow = today.plusDays(1)
+        val statusRecord: DailyMealStatus
+        val effectiveFrom: LocalDate
+        val pendingState: MealStatus?
+        val currentStateToday: MealStatus
+
+        if (!isCutoffPassed) {
+            // Before cutoff (or SETUP phase) -> applies from effectiveBaseDate (startDate in SETUP, today in ACTIVE)
+            effectiveFrom = effectiveBaseDate
+            currentStateToday = request.status
+            pendingState = null
+
+            // Delete any later manual rows in the cycle for this session to keep one clean timeline
+            dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(user.id, cycle.id, session, effectiveBaseDate)
+
+            val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, effectiveBaseDate, session)
+            statusRecord = if (existing.isPresent) {
+                val curr = existing.get()
+                curr.status = request.status
+                curr.unitValue = unitVal
+                curr.isAutoCarried = false
+                dailyMealStatusRepository.save(curr)
             } else {
-                val newStatus = DailyMealStatus(
-                    cycleId = cycle.id,
-                    messId = messId,
-                    userId = user.id,
-                    date = mealDate,
-                    session = session,
-                    status = request.status,
-                    unitValue = unitVal,
-                    isAutoCarried = false
+                dailyMealStatusRepository.save(
+                    DailyMealStatus(
+                        cycleId = cycle.id,
+                        messId = messId,
+                        userId = user.id,
+                        date = effectiveBaseDate,
+                        session = session,
+                        status = request.status,
+                        unitValue = unitVal,
+                        isAutoCarried = false
+                    )
                 )
-                dailyMealStatusRepository.save(newStatus)
             }
-        } catch (ex: org.springframework.dao.DataIntegrityViolationException) {
-            // Concurrency race: another thread inserted between check and save; update existing
-            val current = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, mealDate, session)
-                .orElseThrow { ex }
-            current.status = request.status
-            current.unitValue = unitVal
-            current.isAutoCarried = false
-            dailyMealStatusRepository.save(current)
+        } else {
+            // After cutoff -> applies from tomorrow (today remains locked at current value)
+            effectiveFrom = tomorrow
+            currentStateToday = todayEffective.status
+
+            if (request.status == currentStateToday) {
+                // Toggling back to today's state deletes the pending tomorrow row
+                dailyMealStatusRepository.deleteByUserIdAndCycleIdAndDateAndSession(user.id, cycle.id, tomorrow, session)
+                dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(user.id, cycle.id, session, tomorrow)
+                pendingState = null
+                val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, today, session)
+                statusRecord = existing.orElseGet {
+                    DailyMealStatus(
+                        cycleId = cycle.id,
+                        messId = messId,
+                        userId = user.id,
+                        date = effectiveBaseDate,
+                        session = session,
+                        status = currentStateToday,
+                        unitValue = unitVal,
+                        isAutoCarried = false
+                    )
+                }
+            } else {
+                // Switched state from tomorrow -> insert or update pending tomorrow row
+                dailyMealStatusRepository.deleteAllByUserIdAndCycleIdAndSessionAndDateGreaterThan(user.id, cycle.id, session, tomorrow)
+                val existing = dailyMealStatusRepository.findByUserIdAndDateAndSession(user.id, tomorrow, session)
+                statusRecord = if (existing.isPresent) {
+                    val curr = existing.get()
+                    curr.status = request.status
+                    curr.unitValue = unitVal
+                    curr.isAutoCarried = false
+                    dailyMealStatusRepository.save(curr)
+                } else {
+                    dailyMealStatusRepository.save(
+                        DailyMealStatus(
+                            cycleId = cycle.id,
+                            messId = messId,
+                            userId = user.id,
+                            date = tomorrow,
+                            session = session,
+                            status = request.status,
+                            unitValue = unitVal,
+                            isAutoCarried = false
+                        )
+                    )
+                }
+                pendingState = request.status
+            }
         }
 
         return DailyMealStatusDto(
@@ -177,7 +255,17 @@ class MealService(
             session = statusRecord.session,
             status = statusRecord.status,
             unitValue = statusRecord.unitValue,
-            isAutoCarried = statusRecord.isAutoCarried
+            isAutoCarried = false,
+            currentStateToday = currentStateToday,
+            pendingState = pendingState,
+            effectiveFrom = effectiveFrom,
+            isLocked = isCutoffPassed,
+            cutoffTime = cutoffTimeStr,
+            message = if (isCutoffPassed) {
+                "Cutoff ($cutoffTimeStr Asia/Dhaka) passed. Status for today locked as $currentStateToday. Change to ${request.status} takes effect from tomorrow ($effectiveFrom)."
+            } else {
+                "Meal status updated to ${request.status} effective today ($effectiveFrom)."
+            }
         )
     }
 
@@ -189,54 +277,72 @@ class MealService(
         val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)
             .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "No active Meal membership found") }
 
+        if (membership.role == UserRole.CHEF) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Chefs cannot book guest meals")
+        }
+
         val messId = membership.messId
         val mealDate = request.date
         val session = request.session
-        val today = LocalDate.now(dhakaZone)
+        val today = messPhaseService.todayDhaka()
 
-        if (mealDate.isBefore(today)) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot book guest meals for past dates")
+        val phase = messPhaseService.getPhase(messId)
+        if (phase == MessPhase.PASSIVE) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Guest meals are closed when mess is in PASSIVE phase.")
         }
 
-        if (request.guestCount <= 0) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Guest count must be at least 1")
+        if (mealDate.isBefore(today)) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot book guest meal for past dates")
         }
 
         val cycle = diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.ACTIVE)
             .orElseGet {
                 diningCycleRepository.findFirstByMessIdAndStatus(messId, CycleStatus.EXPIRING)
-                    .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "No active dining cycle in this Meal") }
+                    .orElseThrow { ResponseStatusException(HttpStatus.BAD_REQUEST, "No active dining cycle in this mess") }
             }
 
-        val pausesForDate = cyclePausedDayRepository.findAllByCycleIdAndPausedDate(cycle.id, mealDate)
-        if (pausesForDate.any { it.session == null || it.session == session }) {
-            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Dining is paused for $session on $mealDate (holiday/break)")
+        val pauses = cyclePausedDayRepository.findAllByCycleIdAndPausedDate(cycle.id, mealDate)
+        if (pauses.any { it.session == null || it.session == session }) {
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Dining is paused for $session on $mealDate")
         }
 
         val cycleConfig = cycleConfigRepository.findByCycleId(cycle.id).orElse(null)
-        val cutoffTimeStr = when (session) {
-            MealSession.BREAKFAST -> cycleConfig?.breakfastCutoff ?: "07:00"
-            MealSession.LUNCH -> cycleConfig?.lunchCutoff ?: "12:00"
-            MealSession.DINNER -> cycleConfig?.dinnerCutoff ?: "19:00"
-        }
-        val unitMultiplier = when (session) {
-            MealSession.BREAKFAST -> cycleConfig?.breakfastMultiplier ?: BigDecimal("0.50")
-            MealSession.LUNCH -> cycleConfig?.lunchMultiplier ?: BigDecimal("1.00")
-            MealSession.DINNER -> cycleConfig?.dinnerMultiplier ?: BigDecimal("1.00")
+        val cutoffTimeStr: String
+        val unitVal: BigDecimal
+
+        if (cycleConfig != null) {
+            when (session) {
+                MealSession.BREAKFAST -> {
+                    cutoffTimeStr = cycleConfig.breakfastCutoff
+                    unitVal = cycleConfig.breakfastMultiplier
+                }
+                MealSession.LUNCH -> {
+                    cutoffTimeStr = cycleConfig.lunchCutoff
+                    unitVal = cycleConfig.lunchMultiplier
+                }
+                MealSession.DINNER -> {
+                    cutoffTimeStr = cycleConfig.dinnerCutoff
+                    unitVal = cycleConfig.dinnerMultiplier
+                }
+            }
+        } else {
+            val diningConfig = diningConfigRepository.findByMessId(messId)
+                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Dining configuration not found") }
+            val sessionConfig = sessionConfigRepository.findByDiningConfigIdAndSession(diningConfig.id, session)
+                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Session config not found") }
+            cutoffTimeStr = sessionConfig.cutoffTime
+            unitVal = sessionConfig.unitValue
         }
 
         if (mealDate.isEqual(today)) {
             val cutoff = parseCutoffTime(cutoffTimeStr)
             val now = LocalTime.now(dhakaZone)
             if (now.isAfter(cutoff)) {
-                throw ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Cutoff time ($cutoffTimeStr Asia/Dhaka) for $session has already passed for today."
-                )
+                throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Cutoff time for $session has already passed for today")
             }
         }
 
-        val mealUnits = unitMultiplier.multiply(BigDecimal(request.guestCount))
+        val totalUnits = unitVal.multiply(BigDecimal(request.guestCount))
 
         val guestMeal = GuestMeal(
             cycleId = cycle.id,
@@ -245,9 +351,9 @@ class MealService(
             date = mealDate,
             session = session,
             guestCount = request.guestCount,
-            mealUnits = mealUnits,
-            guestName = request.guestName?.trim(),
-            notes = request.notes?.trim()
+            mealUnits = totalUnits,
+            guestName = request.guestName,
+            notes = request.notes
         )
         val saved = guestMealRepository.save(guestMeal)
 
@@ -268,16 +374,16 @@ class MealService(
         val user = userRepository.findByEmail(userEmail)
             .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "User not found") }
 
-        val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE)
-            .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "No active Meal membership found") }
+        val membership = membershipRepository.findByUserIdAndStatus(user.id, MembershipStatus.ACTIVE).orElse(null)
+            ?: return emptyList()
 
-        val cycle = diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.ACTIVE)
+        val activeCycle = diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.ACTIVE)
             .orElseGet {
-                diningCycleRepository.findAllByMessIdOrderByCycleNumberDesc(membership.messId).firstOrNull()
-            } ?: return emptyList()
+                diningCycleRepository.findFirstByMessIdAndStatus(membership.messId, CycleStatus.EXPIRING).orElse(null)
+            }
+            ?: return emptyList()
 
-        val list = guestMealRepository.findAllByCycleIdAndHostUserId(cycle.id, user.id)
-        return list.map {
+        return guestMealRepository.findAllByCycleIdAndHostUserId(activeCycle.id, user.id).map {
             GuestMealDto(
                 id = it.id,
                 date = it.date,
@@ -309,8 +415,17 @@ class MealService(
         val diningConfig = diningConfigRepository.findByMessId(messId).orElse(null)
         val pausedDays = if (activeCycle != null) cyclePausedDayRepository.findAllByCycleId(activeCycle.id) else emptyList()
 
-        val persistedRows = dailyMealStatusRepository.findAllByUserIdAndDateBetweenOrderByDateAsc(user.id, startDate, endDate)
-        val persistedMap = persistedRows.associateBy { Pair(it.date, it.session) }
+        val cycleId = activeCycle?.id ?: ""
+        val manualRowsInCycle = if (cycleId.isNotEmpty()) {
+            dailyMealStatusRepository.findAllByUserIdAndCycleIdOrderByDateAsc(user.id, cycleId)
+                .filter { !it.isAutoCarried }
+        } else {
+            emptyList()
+        }
+
+        val today = LocalDate.now(dhakaZone)
+        val tomorrow = today.plusDays(1)
+        val now = LocalTime.now(dhakaZone)
 
         val result = mutableListOf<DailyMealStatusDto>()
         var cursor = startDate
@@ -319,42 +434,51 @@ class MealService(
             cursor = cursor.plusDays(1)
 
             for (session in MealSession.entries) {
-                val persisted = persistedMap[Pair(date, session)]
-                if (persisted != null) {
+                val effective = effectiveMealService.getEffectiveMealStatus(
+                    member = membership,
+                    date = date,
+                    session = session,
+                    cycleConfig = cycleConfig,
+                    diningConfig = diningConfig,
+                    pausedDays = pausedDays,
+                    manualRowsInCycle = manualRowsInCycle,
+                    forCalculation = false
+                )
+
+                // Only include sessions that are enabled
+                if (effective.reason != "Session $session is disabled") {
+                    val cutoffStr = when (session) {
+                        MealSession.BREAKFAST -> cycleConfig?.breakfastCutoff ?: "07:00"
+                        MealSession.LUNCH -> cycleConfig?.lunchCutoff ?: "12:00"
+                        MealSession.DINNER -> cycleConfig?.dinnerCutoff ?: "19:00"
+                    }
+                    val cutoff = parseCutoffTime(cutoffStr)
+                    val isCutoffPassed = date.isBefore(today) || (date.isEqual(today) && !now.isBefore(cutoff))
+
+                    val tomorrowRow = manualRowsInCycle.find { it.date == tomorrow && it.session == session }
+                    val pendingState = if (date.isEqual(today) && tomorrowRow != null && tomorrowRow.status != effective.status) {
+                        tomorrowRow.status
+                    } else {
+                        null
+                    }
+
+                    val rowOnDate = manualRowsInCycle.find { it.date == date && it.session == session }
+
                     result.add(
                         DailyMealStatusDto(
-                            id = persisted.id,
-                            date = persisted.date,
-                            session = persisted.session,
-                            status = persisted.status,
-                            unitValue = persisted.unitValue,
-                            isAutoCarried = persisted.isAutoCarried
+                            id = rowOnDate?.id ?: "sticky-${user.id}-$date-$session",
+                            date = date,
+                            session = session,
+                            status = effective.status,
+                            unitValue = effective.unitValue,
+                            isAutoCarried = false,
+                            currentStateToday = effective.status,
+                            pendingState = pendingState,
+                            effectiveFrom = date,
+                            isLocked = isCutoffPassed,
+                            cutoffTime = cutoffStr
                         )
                     )
-                } else {
-                    val effective = effectiveMealService.getEffectiveMealStatus(
-                        member = membership,
-                        date = date,
-                        session = session,
-                        cycleConfig = cycleConfig,
-                        diningConfig = diningConfig,
-                        pausedDays = pausedDays,
-                        persistedRow = null,
-                        forCalculation = false
-                    )
-                    // Only include sessions that are enabled
-                    if (effective.reason != "Session $session is disabled") {
-                        result.add(
-                            DailyMealStatusDto(
-                                id = "effective-${user.id}-$date-$session",
-                                date = date,
-                                session = session,
-                                status = effective.status,
-                                unitValue = effective.unitValue,
-                                isAutoCarried = effective.isAutoCarried
-                            )
-                        )
-                    }
                 }
             }
         }

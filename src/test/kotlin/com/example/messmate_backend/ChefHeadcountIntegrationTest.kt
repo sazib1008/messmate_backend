@@ -86,14 +86,8 @@ class ChefHeadcountIntegrationTest {
         )
         messService.reviewJoinRequest(mess.id, joinReq.id, ReviewJoinRequest(approved = true), managerEmail)
 
-        // 4. Configure dining defaults: Breakfast = OFF, Lunch = ON, Dinner = ON
+        // 4. Configure dining: enable all sessions so they appear on Chef terminal
         val diningConfig = diningConfigRepository.findByMessId(mess.id).orElseThrow()
-        diningConfig.defaultBreakfastOn = false
-        diningConfig.defaultLunchOn = true
-        diningConfig.defaultDinnerOn = true
-        diningConfigRepository.save(diningConfig)
-
-        // Enable all three sessions in sessionConfig so they appear on Chef terminal
         val sessionConfigs = sessionConfigRepository.findAllByDiningConfigId(diningConfig.id)
         for (cfg in sessionConfigs) {
             cfg.isEnabled = true
@@ -103,33 +97,26 @@ class ChefHeadcountIntegrationTest {
         val testDate = LocalDate.now(ZoneId.of("Asia/Dhaka")).plusDays(1)
 
         // --- Scenario 1: Initial state before any explicit toggles ---
-        // Both manager and student have no rows yet for today:
-        // Breakfast: both default OFF -> expected 0
-        // Lunch: both default ON -> expected 2
-        // Dinner: both default ON -> expected 2
+        // Both manager and student have no rows yet:
+        // Under sticky rules, all enabled sessions are initially ON:
+        // Breakfast: 2
+        // Lunch: 2
+        // Dinner: 2
         val initialHeadcount = chefService.getDailyHeadcount(mess.id, testDate)
         val initBreakfast = initialHeadcount.sessions.first { it.session == MealSession.BREAKFAST }
         val initLunch = initialHeadcount.sessions.first { it.session == MealSession.LUNCH }
         val initDinner = initialHeadcount.sessions.first { it.session == MealSession.DINNER }
 
-        assertEquals(0, initBreakfast.studentOnCount, "Breakfast should be 0 by default")
-        assertEquals(2, initLunch.studentOnCount, "Lunch should be 2 when both members rely on default ON")
-        assertEquals(2, initDinner.studentOnCount, "Dinner should be 2 when both members rely on default ON")
+        assertEquals(2, initBreakfast.studentOnCount, "Breakfast should be 2 when enabled for all members")
+        assertEquals(2, initLunch.studentOnCount, "Lunch should be 2 when both members rely on initial ON")
+        assertEquals(2, initDinner.studentOnCount, "Dinner should be 2 when both members rely on initial ON")
 
-        // --- Scenario 2: The observed bug scenario ---
-        // Lunch: manager = no row (default ON), student = explicitly OFF -> expected 1
-        // Dinner: manager = explicitly ON, student = explicitly ON -> expected 2
+        // --- Scenario 2: Student toggles Lunch OFF ---
+        // Lunch: manager = default ON, student = explicitly OFF -> expected 1
+        // Dinner: manager = default ON, student = default ON -> expected 2
         mealService.toggleMeal(
             studentEmail,
-            ToggleMealRequest(date = testDate, session = MealSession.LUNCH, status = MealStatus.OFF)
-        )
-        mealService.toggleMeal(
-            managerEmail,
-            ToggleMealRequest(date = testDate, session = MealSession.DINNER, status = MealStatus.ON)
-        )
-        mealService.toggleMeal(
-            studentEmail,
-            ToggleMealRequest(date = testDate, session = MealSession.DINNER, status = MealStatus.ON)
+            ToggleMealRequest(session = MealSession.LUNCH, status = MealStatus.OFF)
         )
 
         val headcount = chefService.getDailyHeadcount(mess.id, testDate)

@@ -28,16 +28,14 @@ class ChefService(
     private val cycleConfigRepository: CycleConfigurationRepository,
     private val cyclePausedDayRepository: CyclePausedDayRepository,
     private val userRepository: UserRepository,
-    private val effectiveMealService: EffectiveMealService
+    private val effectiveMealService: EffectiveMealService,
+    private val messAuthService: MessAuthorizationService
 ) {
 
     @Transactional(readOnly = true)
     fun getDailyHeadcount(messId: String, date: LocalDate, callerEmail: String? = null): ChefDailyHeadcountResponse {
         if (callerEmail != null) {
-            val caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND, "Caller not found") }
-            membershipRepository.findByMessIdAndUserId(messId, caller.id)
-                .orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN, "You do not belong to this Mess") }
+            messAuthService.requireActiveChefOrManagerInMess(messId, callerEmail)
         }
 
         val mess = messRepository.findById(messId)
@@ -101,6 +99,15 @@ class ChefService(
 
         val guestMealsForDay = guestMealRepository.findAllByMessIdAndDate(messId, date)
 
+        // Preload all manual meal status records for the cycle, grouped by user, for sticky state resolution
+        val cycleManualRows = if (activeCycle != null) {
+            dailyMealStatusRepository.findAllByCycleIdOrderByDateAsc(activeCycle.id)
+                .filter { !it.isAutoCarried }
+                .groupBy { it.userId }
+        } else {
+            emptyMap()
+        }
+
         // Active dining members of the mess (exclude CHEF role; include OWNER, PRIMARY_MANAGER, MANAGER, STUDENT/MEMBER)
         val activeDiningMembers = membershipRepository.findAllByMessId(messId)
             .filter { it.role != UserRole.CHEF }
@@ -132,7 +139,7 @@ class ChefService(
                 val explicitStatuses = dailyMealStatusRepository.findAllByMessIdAndDateAndSession(messId, date, session)
                 val explicitMap = explicitStatuses.associateBy { it.userId }
 
-                // Count members effectively ON using unified EffectiveMealService
+                // Count members effectively ON using unified EffectiveMealService with sticky meal state
                 val activeMemberUserIds = activeDiningMembers.map { it.userId }.toSet()
                 val activeMembersOnCount = activeDiningMembers.count { member ->
                     val effective = effectiveMealService.getEffectiveMealStatus(
@@ -142,7 +149,7 @@ class ChefService(
                         cycleConfig = cycleConfig,
                         diningConfig = diningConfig,
                         pausedDays = pausedDays,
-                        persistedRow = explicitMap[member.userId],
+                        manualRowsInCycle = cycleManualRows[member.userId] ?: emptyList(),
                         forCalculation = false
                     )
                     effective.status == MealStatus.ON

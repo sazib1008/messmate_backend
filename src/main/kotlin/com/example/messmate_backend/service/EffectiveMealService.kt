@@ -1,6 +1,5 @@
 package com.example.messmate_backend.service
 
-import com.example.messmate_backend.dto.DailyMealStatusDto
 import com.example.messmate_backend.entity.*
 import com.example.messmate_backend.model.enums.MealSession
 import com.example.messmate_backend.model.enums.MealStatus
@@ -11,8 +10,8 @@ import java.time.LocalDate
 data class EffectiveMealStatusResult(
     val status: MealStatus,
     val unitValue: BigDecimal,
-    val isAutoCarried: Boolean,
-    val isExplicit: Boolean,
+    val isAutoCarried: Boolean = false,
+    val isExplicit: Boolean = false,
     val reason: String? = null
 )
 
@@ -20,14 +19,18 @@ data class EffectiveMealStatusResult(
 class EffectiveMealService {
 
     /**
-     * Resolves the single source of truth for a member's meal status on a given date and session.
+     * Resolves the single source of truth for a member's sticky meal status on a given date and session.
      *
-     * Rules:
-     * 1. date < member.joinDate or date > member.leaveDate -> OFF (0 units)
-     * 2. date in cycle's paused days (whole day or matching session) -> OFF (0 units)
-     * 3. forCalculation == true && date > asOfDate -> OFF (0 units, future pre-bookings do not affect rate)
-     * 4. Persisted row exists in daily_meal_statuses -> use it (ON = unitValue, OFF = 0, isAutoCarried = false)
-     * 5. No row exists -> resolve mess default for that meal type (isAutoCarried = true)
+     * Sticky Meal Rules (per cycle):
+     * a. date < member.joinDate or date > member.leaveDate -> OFF (0 units)
+     * b. date in cycle's paused days (whole day or matching session) -> OFF (0 units)
+     *    (pausing does NOT break the sticky chain; subsequent active days resume the sticky state)
+     * c. forCalculation == true && date > asOfDate -> OFF (0 units, future dates do not affect active rate)
+     * d. session disabled in the mess config -> OFF (0 units)
+     * e. otherwise state = most recent MANUAL row (isAutoCarried = false) for that member+session
+     *    on a date <= targetDate within the SAME cycle. If none exists: ON (initial default).
+     *    Rows with isAutoCarried = true are legacy rows and ignored.
+     * f. units = multiplier applied to resolved ON status.
      */
     fun getEffectiveMealStatus(
         member: MessMembership,
@@ -36,11 +39,12 @@ class EffectiveMealService {
         cycleConfig: CycleConfiguration?,
         diningConfig: DiningConfiguration?,
         pausedDays: List<CyclePausedDay>,
-        persistedRow: DailyMealStatus?,
+        manualRowsInCycle: List<DailyMealStatus> = emptyList(),
+        persistedRow: DailyMealStatus? = null,
         forCalculation: Boolean = false,
         asOfDate: LocalDate = LocalDate.now()
     ): EffectiveMealStatusResult {
-        // 1. Bound to member membership tenure
+        // a. Bound to member membership tenure
         val joinLocalDate = member.joinDate.toLocalDate()
         if (date.isBefore(joinLocalDate)) {
             return EffectiveMealStatusResult(
@@ -63,7 +67,7 @@ class EffectiveMealService {
             )
         }
 
-        // 2. Bound to cycle paused days (whole day or session-specific)
+        // b. Bound to cycle paused days (whole day or session-specific)
         val isPaused = pausedDays.any { it.pausedDate == date && (it.session == null || it.session == session) }
         if (isPaused) {
             return EffectiveMealStatusResult(
@@ -75,7 +79,7 @@ class EffectiveMealService {
             )
         }
 
-        // 3. For rate calculations: future dates (> asOfDate) must not affect the current rate
+        // c. For calculation: future dates (> asOfDate) must not affect active rate
         if (forCalculation && date.isAfter(asOfDate)) {
             return EffectiveMealStatusResult(
                 status = MealStatus.OFF,
@@ -86,19 +90,7 @@ class EffectiveMealService {
             )
         }
 
-        // 4. If explicit persisted row exists, use it
-        if (persistedRow != null) {
-            val status = persistedRow.status
-            val units = if (status == MealStatus.ON) persistedRow.unitValue else BigDecimal.ZERO
-            return EffectiveMealStatusResult(
-                status = status,
-                unitValue = units,
-                isAutoCarried = persistedRow.isAutoCarried,
-                isExplicit = true
-            )
-        }
-
-        // 5. No explicit row: resolve default for this session
+        // d. Check if session is enabled
         val isEnabled = when (session) {
             MealSession.BREAKFAST -> cycleConfig?.breakfastEnabled ?: (diningConfig?.defaultBreakfastOn ?: false)
             MealSession.LUNCH -> cycleConfig?.lunchEnabled ?: true
@@ -109,16 +101,10 @@ class EffectiveMealService {
             return EffectiveMealStatusResult(
                 status = MealStatus.OFF,
                 unitValue = BigDecimal.ZERO,
-                isAutoCarried = true,
+                isAutoCarried = false,
                 isExplicit = false,
                 reason = "Session $session is disabled"
             )
-        }
-
-        val defaultOn = when (session) {
-            MealSession.BREAKFAST -> diningConfig?.defaultBreakfastOn ?: false
-            MealSession.LUNCH -> diningConfig?.defaultLunchOn ?: true
-            MealSession.DINNER -> diningConfig?.defaultDinnerOn ?: true
         }
 
         val multiplier = when (session) {
@@ -127,27 +113,42 @@ class EffectiveMealService {
             MealSession.DINNER -> cycleConfig?.dinnerMultiplier ?: BigDecimal("1.00")
         }
 
-        return if (defaultOn) {
+        // e. Sticky state resolution:
+        // Find most recent manual row (isAutoCarried == false) in the cycle on or before target date
+        val relevantRow = if (manualRowsInCycle.isNotEmpty()) {
+            manualRowsInCycle
+                .filter { it.session == session && !it.isAutoCarried && !it.date.isAfter(date) }
+                .maxByOrNull { it.date }
+        } else if (persistedRow != null && !persistedRow.isAutoCarried && !persistedRow.date.isAfter(date)) {
+            persistedRow
+        } else {
+            null
+        }
+
+        val resolvedStatus = relevantRow?.status ?: MealStatus.ON
+        val isExplicit = (relevantRow != null && relevantRow.date.isEqual(date))
+
+        return if (resolvedStatus == MealStatus.ON) {
             EffectiveMealStatusResult(
                 status = MealStatus.ON,
                 unitValue = multiplier,
-                isAutoCarried = true,
-                isExplicit = false
+                isAutoCarried = false,
+                isExplicit = isExplicit
             )
         } else {
             EffectiveMealStatusResult(
                 status = MealStatus.OFF,
                 unitValue = BigDecimal.ZERO,
-                isAutoCarried = true,
-                isExplicit = false
+                isAutoCarried = false,
+                isExplicit = isExplicit
             )
         }
     }
 
     /**
-     * Calculates the total member meal units across a dining cycle up to asOfDate,
-     * deterministically resolving unpersisted defaults on read while respecting
-     * joinDate, leaveDate, paused days, future date bounds, and combined session rules.
+     * Efficiently calculates total meal units for a member across a dining cycle up to asOfDate.
+     * Sweeps through the date range in O(Days + Rows) without running any per-day DB queries.
+     * Paused days count as 0 units but do NOT break the sticky chain.
      */
     fun calculateMemberCycleMealUnits(
         member: MessMembership,
@@ -155,74 +156,77 @@ class EffectiveMealService {
         cycleConfig: CycleConfiguration?,
         diningConfig: DiningConfiguration?,
         pausedDays: List<CyclePausedDay>,
-        persistedRows: List<DailyMealStatus>,
+        manualRowsInCycle: List<DailyMealStatus>,
         asOfDate: LocalDate
     ): BigDecimal {
-        val rowsByDateAndSession = persistedRows.associateBy { Pair(it.date, it.session) }
         val combinedRule = cycleConfig?.combinedSessionRule ?: "SEPARATE"
         val breakfastMultiplier = cycleConfig?.breakfastMultiplier ?: BigDecimal("0.50")
         val lunchMultiplier = cycleConfig?.lunchMultiplier ?: BigDecimal("1.00")
         val dinnerMultiplier = cycleConfig?.dinnerMultiplier ?: BigDecimal("1.00")
 
-        var totalUnits = BigDecimal.ZERO
+        val breakfastEnabled = cycleConfig?.breakfastEnabled ?: (diningConfig?.defaultBreakfastOn ?: false)
+        val lunchEnabled = cycleConfig?.lunchEnabled ?: true
+        val dinnerEnabled = cycleConfig?.dinnerEnabled ?: true
 
-        // Bound cursor between cycle start and asOfDate (capped by scheduled end date)
+        // Filter only manual user rows (ignore legacy isAutoCarried = true)
+        val rowsBySession = manualRowsInCycle
+            .filter { !it.isAutoCarried }
+            .groupBy { it.session }
+            .mapValues { (_, rows) -> rows.sortedBy { it.date } }
+
+        var currentBreakfastStatus = MealStatus.ON
+        var currentLunchStatus = MealStatus.ON
+        var currentDinnerStatus = MealStatus.ON
+
+        var bIdx = 0
+        var lIdx = 0
+        var dIdx = 0
+
+        val bRows = rowsBySession[MealSession.BREAKFAST] ?: emptyList()
+        val lRows = rowsBySession[MealSession.LUNCH] ?: emptyList()
+        val dRows = rowsBySession[MealSession.DINNER] ?: emptyList()
+
+        var totalUnits = BigDecimal.ZERO
         val cycleEnd = cycle.scheduledEndDate
         val evaluationEnd = if (asOfDate.isBefore(cycleEnd)) asOfDate else cycleEnd
+
+        val joinDate = member.joinDate.toLocalDate()
+        val leaveDate = member.leaveDate?.toLocalDate()
 
         var cursor = cycle.startDate
         while (!cursor.isAfter(evaluationEnd)) {
             val date = cursor
             cursor = cursor.plusDays(1)
 
-            // Skip if date is before member join date or after member leave date
-            if (date.isBefore(member.joinDate.toLocalDate())) continue
-            if (member.leaveDate != null && date.isAfter(member.leaveDate!!.toLocalDate())) continue
+            // Advance sticky states if a manual row was recorded on or before this date
+            while (bIdx < bRows.size && !bRows[bIdx].date.isAfter(date)) {
+                currentBreakfastStatus = bRows[bIdx].status
+                bIdx++
+            }
+            while (lIdx < lRows.size && !lRows[lIdx].date.isAfter(date)) {
+                currentLunchStatus = lRows[lIdx].status
+                lIdx++
+            }
+            while (dIdx < dRows.size && !dRows[dIdx].date.isAfter(date)) {
+                currentDinnerStatus = dRows[dIdx].status
+                dIdx++
+            }
 
-            // Skip if the entire day is paused
+            // Guard: member tenure bounds
+            if (date.isBefore(joinDate)) continue
+            if (leaveDate != null && date.isAfter(leaveDate)) continue
+
+            // Guard: paused days (whole day or session-specific). Note: units = 0, but sticky chain is preserved!
             val wholeDayPaused = pausedDays.any { it.pausedDate == date && it.session == null }
             if (wholeDayPaused) continue
 
-            // Evaluate effective status for each session on this date
-            val breakfastStatus = getEffectiveMealStatus(
-                member = member,
-                date = date,
-                session = MealSession.BREAKFAST,
-                cycleConfig = cycleConfig,
-                diningConfig = diningConfig,
-                pausedDays = pausedDays,
-                persistedRow = rowsByDateAndSession[Pair(date, MealSession.BREAKFAST)],
-                forCalculation = true,
-                asOfDate = asOfDate
-            )
+            val bPaused = pausedDays.any { it.pausedDate == date && it.session == MealSession.BREAKFAST }
+            val lPaused = pausedDays.any { it.pausedDate == date && it.session == MealSession.LUNCH }
+            val dPaused = pausedDays.any { it.pausedDate == date && it.session == MealSession.DINNER }
 
-            val lunchStatus = getEffectiveMealStatus(
-                member = member,
-                date = date,
-                session = MealSession.LUNCH,
-                cycleConfig = cycleConfig,
-                diningConfig = diningConfig,
-                pausedDays = pausedDays,
-                persistedRow = rowsByDateAndSession[Pair(date, MealSession.LUNCH)],
-                forCalculation = true,
-                asOfDate = asOfDate
-            )
-
-            val dinnerStatus = getEffectiveMealStatus(
-                member = member,
-                date = date,
-                session = MealSession.DINNER,
-                cycleConfig = cycleConfig,
-                diningConfig = diningConfig,
-                pausedDays = pausedDays,
-                persistedRow = rowsByDateAndSession[Pair(date, MealSession.DINNER)],
-                forCalculation = true,
-                asOfDate = asOfDate
-            )
-
-            val hasBreakfast = breakfastStatus.status == MealStatus.ON
-            val hasLunch = lunchStatus.status == MealStatus.ON
-            val hasDinner = dinnerStatus.status == MealStatus.ON
+            val hasBreakfast = breakfastEnabled && !bPaused && currentBreakfastStatus == MealStatus.ON
+            val hasLunch = lunchEnabled && !lPaused && currentLunchStatus == MealStatus.ON
+            val hasDinner = dinnerEnabled && !dPaused && currentDinnerStatus == MealStatus.ON
 
             when (combinedRule) {
                 "LUNCH_DINNER_COMBINED" -> {
@@ -242,9 +246,9 @@ class EffectiveMealService {
                 }
                 else -> {
                     // SEPARATE
-                    if (hasBreakfast) totalUnits = totalUnits.add(breakfastStatus.unitValue)
-                    if (hasLunch) totalUnits = totalUnits.add(lunchStatus.unitValue)
-                    if (hasDinner) totalUnits = totalUnits.add(dinnerStatus.unitValue)
+                    if (hasBreakfast) totalUnits = totalUnits.add(breakfastMultiplier)
+                    if (hasLunch) totalUnits = totalUnits.add(lunchMultiplier)
+                    if (hasDinner) totalUnits = totalUnits.add(dinnerMultiplier)
                 }
             }
         }

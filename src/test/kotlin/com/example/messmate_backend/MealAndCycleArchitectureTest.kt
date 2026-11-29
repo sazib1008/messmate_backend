@@ -109,8 +109,8 @@ class MealAndCycleArchitectureTest {
         val ownerEmail = "owner_${UUID.randomUUID().toString().take(6)}@univ.edu"
         val applicantEmail = "applicant_${UUID.randomUUID().toString().take(6)}@univ.edu"
 
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Owner Student", roomNumber = "101"))
-        authService.register(RegisterRequest(email = applicantEmail, password = "pass", fullName = "Applicant Student", roomNumber = "102"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Owner Student", roomNumber = "101"))
+        authService.register(RegisterRequest(email = applicantEmail, password = "Password123!", fullName = "Applicant Student", roomNumber = "102"))
 
         // 1. Owner creates a Meal
         val meal = messService.createMess(
@@ -126,7 +126,7 @@ class MealAndCycleArchitectureTest {
         )
         assertNotNull(meal.id)
         assertTrue(meal.code.startsWith("MM"), "Meal code must start with MM (human friendly): ${meal.code}")
-        assertEquals(6, meal.code.length, "Meal code should be 6 characters (e.g. MM7K42)")
+        assertEquals(10, meal.code.length, "Meal code should be 10 characters ('MM' + 8 random chars)")
 
         // Verify Owner membership
         val owner = userRepository.findByEmail(ownerEmail).orElseThrow()
@@ -142,9 +142,8 @@ class MealAndCycleArchitectureTest {
         // 2. Applicant verifies Meal Code
         val verifyRes = messService.verifyMealCode(meal.code)
         assertEquals(meal.name, verifyRes.name)
-        assertEquals("Owner Student", verifyRes.ownerName)
-        assertEquals(1, verifyRes.memberCount)
-        assertEquals(1, verifyRes.currentCycleNumber)
+        assertEquals(meal.code, verifyRes.code)
+        assertTrue(verifyRes.valid)
 
         // 3. Applicant submits Join Request
         val joinReq = messService.submitJoinRequest(
@@ -188,7 +187,7 @@ class MealAndCycleArchitectureTest {
     @Transactional
     fun testCyclePauseDayAndActiveDiningDaysCalculation() {
         val ownerEmail = "owner_cycle_${UUID.randomUUID().toString().take(6)}@univ.edu"
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Cycle Owner", roomNumber = "301"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Cycle Owner", roomNumber = "301"))
 
         val meal = messService.createMess(
             ownerEmail,
@@ -220,14 +219,15 @@ class MealAndCycleArchitectureTest {
         val ownerEmail = "owner_fin_${UUID.randomUUID().toString().take(6)}@univ.edu"
         val memberEmail = "member_fin_${UUID.randomUUID().toString().take(6)}@univ.edu"
 
-        authService.register(RegisterRequest(email = ownerEmail, password = "pass", fullName = "Finalization Owner", roomNumber = "501"))
-        authService.register(RegisterRequest(email = memberEmail, password = "pass", fullName = "Finalization Member", roomNumber = "502"))
+        authService.register(RegisterRequest(email = ownerEmail, password = "Password123!", fullName = "Finalization Owner", roomNumber = "501"))
+        authService.register(RegisterRequest(email = memberEmail, password = "Password123!", fullName = "Finalization Member", roomNumber = "502"))
 
         // Create Meal
         val meal = messService.createMess(ownerEmail, CreateMealRequest(name = "Karnafuli Dining Group"))
 
-        // Direct join member
-        messService.joinMess(memberEmail, JoinMessRequest(code = meal.code))
+        // Member joins via request + manager review
+        val joinReq = messService.submitJoinRequest(memberEmail, SubmitJoinRequest(code = meal.code))
+        messService.reviewJoinRequest(meal.id, joinReq.id, ReviewJoinRequest(approved = true), ownerEmail)
 
         // Both are active members
         val owner = userRepository.findByEmail(ownerEmail).orElseThrow()
@@ -403,20 +403,10 @@ class MealAndCycleArchitectureTest {
         val memberSummary = calc.memberSummaries.first { it.userId == member.id }
         assertEquals(0, BigDecimal("500.00").compareTo(memberSummary.netBalance))
 
-        // Manager attempts startNewCycle with defaultCarryForward = false and confirmForfeitSurplus = false
-        val ex = assertThrows(ResponseStatusException::class.java) {
-            cycleCalculationService.startNewCycle(
-                mess.id,
-                StartNewCycleRequest(defaultCarryForward = false, confirmForfeitSurplus = false),
-                managerEmail
-            )
-        }
-        assertTrue(ex.reason?.contains("that will not carry forward") == true)
-
-        // Manager confirms refund commitment and concludes/starts new cycle
+        // Manager starts new cycle (no carry forward, surplus becomes REFUND_DUE)
         val cycle2 = cycleCalculationService.startNewCycle(
             mess.id,
-            StartNewCycleRequest(defaultCarryForward = false, confirmForfeitSurplus = true),
+            StartNewCycleRequest(),
             managerEmail
         )
         assertEquals(2, cycle2.cycleNumber)
@@ -424,10 +414,14 @@ class MealAndCycleArchitectureTest {
         // Assert BalanceLedger entry is recorded with REFUND_DUE and retrievable later
         val ledgers = balanceLedgerRepository.findAllByUserIdOrderByCreatedAtDesc(member.id)
         val refundDueEntry = ledgers.firstOrNull { it.entryType == LedgerEntryType.REFUND_DUE }
-        assertNotNull(refundDueEntry, "Must create a REFUND_DUE ledger entry when carry-forward is disabled")
-        assertEquals(0, BigDecimal("-500.00").compareTo(refundDueEntry!!.amount))
-        assertEquals(0, BigDecimal.ZERO.compareTo(refundDueEntry.balanceAfter))
-        assertEquals(activeCycle.id, refundDueEntry.referenceId)
+        assertNotNull(refundDueEntry, "Must create a REFUND_DUE ledger entry when cycle is finalized")
+        assertEquals(0, BigDecimal("500.00").compareTo(refundDueEntry!!.amount))
+        assertEquals("PENDING", refundDueEntry.status)
+        assertEquals("REFUND-C1", refundDueEntry.referenceId)
+
+        // Settle refund
+        val settled = cycleCalculationService.settleRefund(refundDueEntry.id, managerEmail)
+        assertEquals("SETTLED", settled.status)
     }
 
     @Test
@@ -446,11 +440,7 @@ class MealAndCycleArchitectureTest {
 
         val tomorrow = LocalDate.now(ZoneId.of("Asia/Dhaka")).plusDays(1)
 
-        // Explicitly set Member ON for LUNCH and DINNER
-        mealService.toggleMeal(memberEmail, ToggleMealRequest(date = tomorrow, session = MealSession.LUNCH, status = MealStatus.ON))
-        mealService.toggleMeal(memberEmail, ToggleMealRequest(date = tomorrow, session = MealSession.DINNER, status = MealStatus.ON))
-
-        // Before pause: headcount reflects ON members
+        // Before pause: headcount reflects ON members (initial state is ON)
         val beforePause = chefService.getDailyHeadcount(mess.id, tomorrow)
         assertFalse(beforePause.isPaused)
         assertTrue(beforePause.sessions.any { it.totalHeadcount > 0 })
@@ -510,15 +500,15 @@ class MealAndCycleArchitectureTest {
         // Day count is NOT reduced and scheduled end date is NOT extended for a single-session pause
         assertEquals(originalEndDate, afterSessionPause.scheduledEndDate, "Session-specific pause must NOT extend scheduled end date")
 
-        // Member cannot book LUNCH on date1
+        // Guest meal cannot be booked for LUNCH on date1 due to pause
         val ex = assertThrows(ResponseStatusException::class.java) {
-            mealService.toggleMeal(memberEmail, ToggleMealRequest(date = date1, session = MealSession.LUNCH, status = MealStatus.ON))
+            mealService.bookGuestMeal(memberEmail, BookGuestMealRequest(date = date1, session = MealSession.LUNCH, guestCount = 1))
         }
         assertTrue(ex.reason?.contains("Dining is paused for LUNCH") == true)
 
-        // Member CAN book DINNER on date1 (other session operates normally)
+        // Guest meal CAN be booked for DINNER on date1 (other session operates normally)
         assertDoesNotThrow {
-            mealService.toggleMeal(memberEmail, ToggleMealRequest(date = date1, session = MealSession.DINNER, status = MealStatus.ON))
+            mealService.bookGuestMeal(memberEmail, BookGuestMealRequest(date = date1, session = MealSession.DINNER, guestCount = 1))
         }
 
         // 2. Whole-day pause on date2 (session = null)

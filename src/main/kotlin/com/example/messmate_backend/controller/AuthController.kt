@@ -4,6 +4,7 @@ import com.example.messmate_backend.dto.AuthResponse
 import com.example.messmate_backend.dto.LoginRequest
 import com.example.messmate_backend.dto.RegisterRequest
 import com.example.messmate_backend.service.AuthService
+import jakarta.validation.Valid
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.core.userdetails.UserDetails
@@ -16,7 +17,7 @@ class AuthController(
 ) {
 
     @PostMapping("/register")
-    fun register(@RequestBody request: RegisterRequest): ResponseEntity<AuthResponse> {
+    fun register(@Valid @RequestBody request: RegisterRequest): ResponseEntity<AuthResponse> {
         return ResponseEntity.ok(authService.register(request))
     }
 

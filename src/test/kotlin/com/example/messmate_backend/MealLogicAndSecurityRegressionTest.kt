@@ -124,7 +124,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = ownerPersistedRows,
+            manualRowsInCycle = ownerPersistedRows,
             asOfDate = asOfDate
         )
         assertEquals(BigDecimal("28.00"), ownerUnits.setScale(2, RoundingMode.HALF_UP))
@@ -139,7 +139,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = studentPersistedRows,
+            manualRowsInCycle = studentPersistedRows,
             asOfDate = asOfDate
         )
         assertEquals(BigDecimal("28.00"), studentUnits.setScale(2, RoundingMode.HALF_UP))
@@ -316,7 +316,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = emptyList(),
-            persistedRows = emptyList(),
+            manualRowsInCycle = emptyList<DailyMealStatus>(),
             asOfDate = asOfDate
         )
 
@@ -382,7 +382,7 @@ class MealLogicAndSecurityRegressionTest {
             cycleConfig = cycleConfig,
             diningConfig = diningConfig,
             pausedDays = pausedDays,
-            persistedRows = emptyList(),
+            manualRowsInCycle = emptyList<DailyMealStatus>(),
             asOfDate = asOfDate
         )
 
@@ -404,19 +404,19 @@ class MealLogicAndSecurityRegressionTest {
         val cycleConfig = CycleConfiguration(
             cycleId = "c1",
             messId = "mess1",
-            breakfastEnabled = true,
+            breakfastEnabled = false, // Disabled session
             lunchEnabled = true,
             dinnerEnabled = true
         )
 
         val diningConfig = DiningConfiguration(
             messId = "mess1",
-            defaultBreakfastOn = false, // Default OFF
-            defaultLunchOn = true,      // Default ON
-            defaultDinnerOn = true      // Default ON
+            defaultBreakfastOn = false,
+            defaultLunchOn = true,
+            defaultDinnerOn = true
         )
 
-        // Breakfast: missing row -> resolved as OFF (0 units, isAutoCarried = true)
+        // Breakfast: disabled session -> resolved as OFF (0 units, isAutoCarried = false)
         val breakfast = effectiveMealService.getEffectiveMealStatus(
             member = member,
             date = date,
@@ -428,9 +428,9 @@ class MealLogicAndSecurityRegressionTest {
         )
         assertEquals(MealStatus.OFF, breakfast.status)
         assertEquals(BigDecimal.ZERO, breakfast.unitValue)
-        assertTrue(breakfast.isAutoCarried)
+        assertFalse(breakfast.isAutoCarried)
 
-        // Lunch: missing row -> resolved as ON (1.00 units, isAutoCarried = true)
+        // Lunch: enabled session missing row -> resolved as ON (1.00 units, isAutoCarried = false)
         val lunch = effectiveMealService.getEffectiveMealStatus(
             member = member,
             date = date,
@@ -442,7 +442,7 @@ class MealLogicAndSecurityRegressionTest {
         )
         assertEquals(MealStatus.ON, lunch.status)
         assertEquals(BigDecimal("1.00"), lunch.unitValue)
-        assertTrue(lunch.isAutoCarried)
+        assertFalse(lunch.isAutoCarried)
     }
 
     // =========================================================================
@@ -510,10 +510,11 @@ class MealLogicAndSecurityRegressionTest {
         val cyclePausedDayRepo = mock(CyclePausedDayRepository::class.java)
         val userRepo = mock(UserRepository::class.java)
 
+        val messPhaseService = mock(MessPhaseService::class.java)
         val mealService = MealService(
             dailyMealStatusRepo, guestMealRepo, membershipRepo, diningConfigRepo,
             sessionConfigRepo, diningCycleRepo, cycleConfigRepo, cyclePausedDayRepo,
-            userRepo, effectiveMealService
+            userRepo, effectiveMealService, messPhaseService
         )
 
         val user = User(id = "u1", email = "test@messmate.com", fullName = "Test User")
@@ -529,7 +530,7 @@ class MealLogicAndSecurityRegressionTest {
             mealService.toggleMeal("test@messmate.com", request)
         }
         assertEquals(HttpStatus.BAD_REQUEST, ex.statusCode)
-        assertTrue(ex.reason!!.contains("Cannot alter meal status for past dates"))
+        assertTrue(ex.reason!!.contains("Members cannot select dates"))
     }
 
     @Test
@@ -545,9 +546,12 @@ class MealLogicAndSecurityRegressionTest {
         val menuService = mock(MenuService::class.java)
         val notificationService = mock(NotificationService::class.java)
 
+        val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
+        val messPhaseService = mock(MessPhaseService::class.java)
+        val depositRepo = mock(DepositRepository::class.java)
         val messService = MessService(
             messRepo, membershipRepo, userRepo, diningConfigRepo, sessionConfigRepo,
-            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService
+            diningCycleRepo, cycleConfigRepo, joinRequestRepo, menuService, notificationService, messAuthService, messPhaseService, depositRepo
         )
 
         val attacker = User(id = "u_attacker", email = "attacker@othermess.com")
@@ -575,7 +579,10 @@ class MealLogicAndSecurityRegressionTest {
         val membershipRepo = mock(MessMembershipRepository::class.java)
         val userRepo = mock(UserRepository::class.java)
 
-        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo)
+        val messAuthService = MessAuthorizationService(userRepo, membershipRepo)
+        val messPhaseService = mock(MessPhaseService::class.java)
+        `when`(messPhaseService.getPhase("mess1")).thenReturn(MessPhase.ACTIVE)
+        val expenseService = ExpenseService(expenseRepo, diningCycleRepo, membershipRepo, userRepo, messAuthService, messPhaseService)
 
         val manager = User(id = "u_mgr", email = "mgr@messmate.com")
         val membership = MessMembership(id = "m1", messId = "mess1", userId = "u_mgr", role = UserRole.PRIMARY_MANAGER, status = MembershipStatus.ACTIVE)
@@ -589,7 +596,7 @@ class MealLogicAndSecurityRegressionTest {
         `when`(membershipRepo.findByMessIdAndUserId("mess1", "u_foreign_victim")).thenReturn(Optional.empty())
 
         val req = CreateExpenseRequest(
-            category = ExpenseCategory.INDIVIDUAL_DIRECT,
+            category = ExpenseCategory.MEAL_VARIABLE,
             title = "Personal Utility Charge",
             amount = BigDecimal("500.00"),
             expenseDate = LocalDate.now(dhakaZone),

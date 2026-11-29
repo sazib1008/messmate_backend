@@ -29,6 +29,9 @@ data class Mess(
     @JoinColumn(name = "\"createdById\"", insertable = false, updatable = false)
     var creator: User? = null,
 
+    @Column(name = "\"previousMessId\"")
+    var previousMessId: String? = null,
+
     @Column(name = "\"createdAt\"", nullable = false)
     var createdAt: LocalDateTime = LocalDateTime.now(),
 

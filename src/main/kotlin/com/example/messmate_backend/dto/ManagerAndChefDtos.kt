@@ -5,6 +5,7 @@ import com.example.messmate_backend.model.enums.MealSession
 import com.example.messmate_backend.model.enums.PaymentMethod
 import com.example.messmate_backend.model.enums.VoteDecision
 import com.example.messmate_backend.model.enums.VoteStatus
+import com.fasterxml.jackson.annotation.JsonProperty
 import jakarta.validation.constraints.DecimalMin
 import jakarta.validation.constraints.NotBlank
 import jakarta.validation.constraints.NotNull
@@ -22,12 +23,6 @@ data class CreateDepositRequest(
     @field:NotNull(message = "Payment method is required")
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
 
-    val transactionRef: String? = null,
-    val notes: String? = null
-)
-
-data class UpdateDepositRequest(
-    val paymentMethod: PaymentMethod? = null,
     val transactionRef: String? = null,
     val notes: String? = null
 )

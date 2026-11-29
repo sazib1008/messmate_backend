@@ -23,15 +23,15 @@ import javax.sql.DataSource
  */
 @Configuration
 class DatabaseConfig(
-    @Value("\${spring.datasource.url:}") private val defaultUrl: String,
-    @Value("\${spring.datasource.username:}") private val defaultUsername: String,
-    @Value("\${spring.datasource.password:}") private val defaultPassword: String,
-    @Value("\${spring.datasource.driver-class-name:org.postgresql.Driver}") private val driverClassName: String,
-    @Value("\${spring.datasource.hikari.maximum-pool-size:10}") private val maxPoolSize: Int,
-    @Value("\${spring.datasource.hikari.minimum-idle:2}") private val minIdle: Int,
-    @Value("\${spring.datasource.hikari.idle-timeout:30000}") private val idleTimeout: Long,
-    @Value("\${spring.datasource.hikari.max-lifetime:60000}") private val maxLifetime: Long,
-    @Value("\${spring.datasource.hikari.connection-timeout:30000}") private val connectionTimeout: Long
+    @Value("\${spring.datasource.url:}") private val defaultUrl: String = "",
+    @Value("\${spring.datasource.username:}") private val defaultUsername: String = "",
+    @Value("\${spring.datasource.password:}") private val defaultPassword: String = "",
+    @Value("\${spring.datasource.driver-class-name:org.postgresql.Driver}") private val driverClassName: String = "org.postgresql.Driver",
+    @Value("\${spring.datasource.hikari.maximum-pool-size:10}") private val maxPoolSize: Int = 10,
+    @Value("\${spring.datasource.hikari.minimum-idle:2}") private val minIdle: Int = 2,
+    @Value("\${spring.datasource.hikari.idle-timeout:30000}") private val idleTimeout: Long = 30000,
+    @Value("\${spring.datasource.hikari.max-lifetime:60000}") private val maxLifetime: Long = 60000,
+    @Value("\${spring.datasource.hikari.connection-timeout:30000}") private val connectionTimeout: Long = 30000
 ) {
     private val logger = LoggerFactory.getLogger(DatabaseConfig::class.java)
 
@@ -54,6 +54,15 @@ class DatabaseConfig(
             hikariConfig.username = user
             hikariConfig.password = pass
         } else {
+            if (defaultUrl.isBlank()) {
+                throw IllegalStateException("DB_URL environment variable is missing or blank. Please configure a valid PostgreSQL database connection URL.")
+            }
+            if (defaultUsername.isBlank() && !defaultUrl.startsWith("jdbc:h2:")) {
+                throw IllegalStateException("DB_USERNAME environment variable is missing or blank. Please configure a database username.")
+            }
+            if (defaultPassword.isBlank() && !defaultUrl.startsWith("jdbc:h2:")) {
+                throw IllegalStateException("DB_PASSWORD environment variable is missing or blank. Please configure a database password.")
+            }
             logger.info("Configuring DataSource from spring.datasource.url: {}", maskJdbcUrl(defaultUrl))
             hikariConfig.jdbcUrl = defaultUrl
             hikariConfig.username = defaultUsername
